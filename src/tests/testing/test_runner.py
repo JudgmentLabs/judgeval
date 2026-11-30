@@ -175,7 +175,8 @@ def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
     _runner.init(tmp_path, "support-agent", ["Baseline"])
 
     assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
-    assert callable(_runner.load_run(tmp_path))
+    # Returns what the agent returns, so an async agent's coroutine gets awaited.
+    assert _runner.load_run(tmp_path)({"input": "hi"}, None) == "hi"
     with pytest.raises(FileExistsError):
         _runner.init(tmp_path, "support-agent", [])
 
@@ -262,7 +263,7 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     assert "2/3 passed" in text and "retry of failed cases" in text
     assert client.test_runs.run.call_args.kwargs == {
         "candidate": "x",
-        "case_filter": {"kind": "last_failures", "run_id": "r1"},
+        "case_filter": {"kind": "case_ids", "case_ids": ["c2"]},
     }
 
 

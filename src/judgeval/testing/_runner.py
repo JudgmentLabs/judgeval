@@ -45,7 +45,7 @@ def run(case, environment):
     Cases run several at a time, each in its own thread, so keep per-case
     state out of module globals, or pass --concurrency 1.
     """
-    run_agent(case["input"])
+    return run_agent(case["input"])
 '''
 
 
@@ -206,14 +206,16 @@ def run_suite(
     finished = client.test_runs.run(suite_id, run_case, **run_options)
     results = finished["results"]
     links = [_link(client, suite_id, "run", finished["run_id"])]
-    if retry_failures and any(result["passed"] is False for result in results):
+    failed_ids = [r["case_id"] for r in results if r["passed"] is False]
+    if retry_failures and failed_ids:
         # The agent and the judges are both models, so one retry of the failed
-        # cases separates a flaky case from a real failure.
+        # cases separates a flaky case from a real failure. Only cases that
+        # failed: the server's last_failures also matches cases with no checks.
         retry = client.test_runs.run(
             suite_id,
             run_case,
             **run_options,
-            case_filter={"kind": "last_failures", "run_id": finished["run_id"]},
+            case_filter={"kind": "case_ids", "case_ids": failed_ids},
         )
         links.append(_link(client, suite_id, "retry of failed cases", retry["run_id"]))
         retried = {result["case_id"]: result for result in retry["results"]}
