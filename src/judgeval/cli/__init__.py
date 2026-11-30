@@ -67,10 +67,10 @@ def test_init(
     ),
 ):
     """Create .judgment/ in this folder: judgment.json and a run.py to fill in."""
-    from judgeval.testing import runner
+    from judgeval.testing import _runner
 
     try:
-        written = runner.init(Path.cwd(), project_name, suites)
+        written = _runner.init(Path.cwd(), project_name, suites)
     except FileExistsError as error:
         raise typer.BadParameter(str(error))
     for path in written:
@@ -88,7 +88,6 @@ def test_run(
     candidate: str = typer.Option(
         None,
         "--candidate",
-        "-c",
         help="What is being tested, such as a git SHA or a model name",
     ),
     retry_failures: bool = typer.Option(
@@ -96,11 +95,29 @@ def test_run(
         "--retry-failures",
         help="Run failed cases once more and count a case that then passes as passed",
     ),
+    concurrency: int = typer.Option(
+        4, "--concurrency", min=1, help="How many cases to run at a time"
+    ),
 ):
-    """Run test suites through .judgment/run.py and exit non-zero if a case fails."""
-    from judgeval.testing import runner
+    """Run test suites through .judgment/run.py.
 
-    failures = runner.run_suites(Path.cwd(), suites, candidate, retry_failures)
+    Exits 1 if a case fails, and 2 if the suites could not be run.
+    """
+    import traceback
+
+    from judgeval.testing import _runner
+
+    try:
+        failures = _runner.run_suites(
+            Path.cwd(), suites, candidate, retry_failures, concurrency
+        )
+    except (_runner.RunnerError, TimeoutError, JudgmentAPIError) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(2)
+    except Exception:
+        # The agent's own error, or a bug: the traceback is what the user needs.
+        traceback.print_exc()
+        raise typer.Exit(2)
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)
         raise typer.Exit(1)

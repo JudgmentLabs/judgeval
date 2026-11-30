@@ -1,72 +1,169 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from typer.testing import CliRunner
 
 from judgeval import testing
-from judgeval.testing import runner
+from judgeval.cli import app
+from judgeval.judgment_attribute_keys import AttributeKeys
+from judgeval.testing import _runner
+from judgeval.trace.judgment_tracer_provider import (
+    JudgmentTracerProvider,
+    _active_tracer_var,
+)
+from judgeval.trace.tracer import Tracer
+from tests.trace.conftest import CollectingExporter, CollectingProcessor
 
 
 def _check(passed: bool) -> dict:
     return {
+        "judge_id": "j1",
+        "judge_name": "Refund issued",
+        "op": "eq",
         "passed": passed,
-        "expected": "Refunded",
-        "judge_output": "Refunded" if passed else "Handed off",
+        "expected": "Issued",
+        "judge_output": "Issued" if passed else "Not attempted",
         "error_message": None,
     }
 
 
-def _result(case_id: str, passed: bool) -> dict:
-    return {"case_id": case_id, "passed": passed, "checks": [_check(passed)]}
+def _result(case_id: str, passed: bool | None) -> dict:
+    checks = [] if passed is None else [_check(passed)]
+    return {"case_id": case_id, "passed": passed, "checks": checks}
 
 
-def test_run_plays_each_case_in_its_environment_and_returns_the_scored_results(
+def _case(case_id: str, environment: str | None = None) -> dict:
+    return {
+        "case_id": case_id,
+        "input": case_id,
+        "headers": {},
+        "environment": environment,
+    }
+
+
+def _runs(*responses: dict) -> testing.TestRunsFactory:
+    client = MagicMock()
+    client.base_url = "https://api.example.com"
+    client._request.side_effect = list(responses)
+    return testing.TestRunsFactory(client, "p1", "proj")
+
+
+def _started(*cases: dict, **extra) -> dict:
+    return {"run_id": "r1", "test_suite_version": 1, "cases": list(cases), **extra}
+
+
+SCORED = {"cases_total": 2, "cases_with_output": 2, "cases_scored": 2}
+
+
+def test_run_gives_each_case_its_own_copy_of_its_environment_and_returns_the_results(
     monkeypatch,
 ):
     monkeypatch.setattr(testing.time, "sleep", lambda seconds: None)
     definition = {"tools": {"lookup_order": [{"return": {"status": "shipped"}}]}}
-    started = {
-        "run_id": "r1",
-        "test_suite_version": 1,
-        "cases": [
-            {"case_id": "c1", "input": "hi", "headers": {}, "environment": "down@1"},
-            {"case_id": "c2", "input": "yo", "headers": {}, "environment": None},
-        ],
-        "environments": {"down@1": {"description": None, "definition": definition}},
-    }
-    unscored = {"cases_total": 2, "cases_scored": 1}
-    scored = {"cases_total": 2, "cases_scored": 2}
+    environments = {"down@1": {"description": None, "definition": definition}}
+    unscored = {"cases_total": 2, "cases_with_output": 2, "cases_scored": 1}
     results = [_result("c1", True), _result("c2", False)]
-    client = MagicMock()
-    client.base_url = "https://api.example.com"
-    client._request.side_effect = [started, unscored, scored, {"results": results}]
-    played = {}
+    runs = _runs(
+        _started(_case("c1", "down@1"), _case("c2"), environments=environments),
+        unscored,
+        SCORED,
+        {"results": results},
+    )
+    seen = {}
 
-    finished = testing.TestRunsFactory(client, "p1", "proj").run(
+    finished = runs.run(
         "t1",
-        lambda case, environment: played.update({case["case_id"]: environment}),
+        lambda case, environment: seen.update({case["case_id"]: environment}),
         candidate="sonnet",
     )
 
-    assert played == {"c1": definition, "c2": None}
-    assert finished == {"run_id": "r1", "summary": scored, "results": results}
-    assert client._request.call_args_list[0].args[2] == {"candidate": "sonnet"}
+    assert seen == {"c1": definition, "c2": None}
+    assert seen["c1"] is not definition
+    assert finished == {"run_id": "r1", "summary": SCORED, "results": results}
+    assert runs._api._client._request.call_args_list[0].args[2] == {
+        "candidate": "sonnet"
+    }
 
 
-def test_run_times_out_when_a_case_is_never_scored(monkeypatch):
-    client = MagicMock()
-    client.base_url = "https://api.example.com"
-    client._request.side_effect = [
-        {"run_id": "r1", "test_suite_version": 1, "cases": []},
-        {"cases_total": 1, "cases_scored": 0},
-    ]
-
-    with pytest.raises(TimeoutError, match="0/1 cases scored in run r1"):
-        testing.TestRunsFactory(client, "p1", "proj").run(
-            "t1", lambda case, environment: None, timeout_seconds=-1
+@pytest.fixture
+def exported_spans():
+    """A real tracer whose finished spans are collected instead of sent."""
+    JudgmentTracerProvider._instance = None
+    _active_tracer_var.set(None)
+    exporter = CollectingExporter()
+    with patch("judgeval.trace.tracer.resolve_project_id", return_value="proj-123"):
+        tracer = Tracer.init(
+            project_name="test-project",
+            api_key="test-key",
+            organization_id="test-org",
+            api_url="http://localhost:1234",
         )
+    provider: TracerProvider = tracer._tracer_provider
+    provider._active_span_processor._span_processors = ()  # type: ignore[attr-defined]
+    provider.add_span_processor(CollectingProcessor(exporter))
+    yield exporter.spans
+    _active_tracer_var.set(None)
+    JudgmentTracerProvider._instance = None
+
+
+def test_run_tags_each_concurrent_case_as_its_own_trace_sync_or_async(exported_spans):
+    case_ids = [f"c{n}" for n in range(6)]
+    runs = _runs(
+        _started(*map(_case, case_ids)),
+        {"cases_total": 6, "cases_with_output": 6, "cases_scored": 6},
+        {"results": []},
+    )
+
+    @Tracer.observe(span_type="agent")
+    def agent(case_id: str) -> str:
+        return case_id
+
+    async def run_case(case, environment):
+        agent(case["input"])
+
+    runs.run("t1", run_case, max_concurrency=3)
+
+    tagged = {
+        span.attributes[AttributeKeys.JUDGMENT_TEST_CASE_ID]: span.context.trace_id
+        for span in exported_spans
+    }
+    assert sorted(tagged) == case_ids
+    assert len(set(tagged.values())) == 6
+
+
+def test_run_plays_every_case_then_raises_naming_the_first_that_raised():
+    case_ids = [f"c{n}" for n in range(8)]
+    runs = _runs(_started(*map(_case, case_ids)))
+    played = []
+
+    def run_case(case, environment):
+        played.append(case["case_id"])
+        if case["case_id"] in ("c0", "c5"):
+            raise ZeroDivisionError("agent bug")
+
+    with pytest.raises(
+        RuntimeError, match="2 of 8 cases in run r1, first on case c0"
+    ) as raised:
+        runs.run("t1", run_case, max_concurrency=2)
+
+    assert sorted(played) == case_ids
+    assert isinstance(raised.value.__cause__, ZeroDivisionError)
+
+
+def test_run_times_out_saying_how_many_traces_arrived():
+    runs = _runs(
+        _started(),
+        {"cases_total": 5, "cases_with_output": 2, "cases_scored": 1},
+    )
+
+    with pytest.raises(
+        TimeoutError, match="2/5 traces arrived and 1/5 cases are scored"
+    ):
+        runs.run("t1", lambda case, environment: None, timeout_seconds=-1)
 
 
 def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
@@ -75,38 +172,54 @@ def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
     (tmp_path / "my_agent.py").write_text("def run_agent(input): return input\n")
     monkeypatch.syspath_prepend(str(tmp_path))  # undoes load_run's own insert
 
-    runner.init(tmp_path, "support-agent", ["Baseline"])
+    _runner.init(tmp_path, "support-agent", ["Baseline"])
 
-    config = json.loads((tmp_path / ".judgment" / "judgment.json").read_text())
-    assert config == {"project": "support-agent", "suites": ["Baseline"]}
-    assert callable(runner.load_run(tmp_path))
+    assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
+    assert callable(_runner.load_run(tmp_path))
     with pytest.raises(FileExistsError):
-        runner.init(tmp_path, "support-agent", [])
+        _runner.init(tmp_path, "support-agent", [])
 
 
-def test_ci_metadata_names_the_pull_request_and_job(tmp_path, monkeypatch):
+def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    cli = CliRunner()
+
+    missing = cli.invoke(app, ["test", "run"])
+    cli.invoke(app, ["test", "init", "--project", "support-agent"])
+    no_suites = cli.invoke(app, ["test", "run"])
+
+    assert (missing.exit_code, no_suites.exit_code) == (2, 2)
+    assert "Run `judgeval test init` here first." in missing.output
+    assert "No test suites to run" in no_suites.output
+
+
+def test_ci_metadata_names_the_pull_request_its_head_commit_and_the_job(
+    tmp_path, monkeypatch
+):
     event = tmp_path / "event.json"
-    event.write_text(
-        json.dumps({"pull_request": {"number": 17, "html_url": "https://gh/pull/17"}})
-    )
+    pull = {"number": 17, "html_url": "https://gh/pull/17", "head": {"sha": "head1"}}
+    event.write_text(json.dumps({"pull_request": pull}))
     for key, value in {
+        "GITHUB_ACTIONS": "true",
         "GITHUB_REPOSITORY": "acme/agent",
-        "GITHUB_SHA": "abc",
+        "GITHUB_SHA": "merge1",
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_RUN_ID": "9",
         "GITHUB_EVENT_PATH": str(event),
     }.items():
         monkeypatch.setenv(key, value)
 
-    assert runner.ci_metadata() == {
+    assert _runner.ci_metadata() == {
         "repo": "acme/agent",
-        "sha": "abc",
+        "sha": "head1",
         "job_url": "https://github.com/acme/agent/actions/runs/9",
         "pr": 17,
         "pr_url": "https://gh/pull/17",
     }
-    monkeypatch.delenv("GITHUB_REPOSITORY")
-    assert runner.ci_metadata() == {}
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    assert _runner.ci_metadata() == {}
 
 
 def _client(runs: list[dict]) -> MagicMock:
@@ -115,44 +228,57 @@ def _client(runs: list[dict]) -> MagicMock:
     client._organization_id, client._project_id = "o1", "p1"
     client.test_runs.run.side_effect = runs
     client.test_suites.list_cases.return_value = {
-        "cases": [{"case_id": "c2", "name": "Refund over the limit"}],
+        "cases": [{"case_id": "c2", "name": "Legacy order, unused backpack"}],
         "next_offset": None,
     }
     return client
 
 
 def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
-    first = {"run_id": "r1", "results": [_result("c1", True), _result("c2", False)]}
+    first = {
+        "run_id": "r1",
+        "results": [_result("c1", True), _result("c2", False), _result("c3", None)],
+    }
     retry = {"run_id": "r2", "results": [_result("c2", True)]}
 
-    text, failures = runner.run_suite(
+    text, failures = _runner.run_suite(
         _client([first]), "t1", "Refund capability", lambda c, e: None, False
     )
 
     assert failures == 1
     assert text == (
-        "### Refund capability: 1/2 passed ([run](https://app.judgmentlabs.ai"
+        "### Refund capability: 1/3 passed ([run](https://app.judgmentlabs.ai"
         "/org/o1/project/p1/offline-tests/t1/runs/r1))\n"
-        "- **Refund over the limit**\n"
-        "  - expected `Refunded`, got `Handed off`"
+        "- **Legacy order, unused backpack**\n"
+        "  - Refund issued: expected eq `Issued`, got `Not attempted`"
     )
 
     client = _client([first, retry])
-    text, failures = runner.run_suite(
+    text, failures = _runner.run_suite(
         client, "t1", "Refund capability", lambda c, e: None, True, candidate="x"
     )
 
     assert failures == 0
-    assert "2/2 passed" in text and "retry of failed cases" in text
+    assert "2/3 passed" in text and "retry of failed cases" in text
     assert client.test_runs.run.call_args.kwargs == {
         "candidate": "x",
         "case_filter": {"kind": "last_failures", "run_id": "r1"},
     }
 
 
+def test_run_suite_does_not_retry_when_the_only_unpassed_case_has_no_checks():
+    client = _client([{"run_id": "r1", "results": [_result("c3", None)]}])
+
+    text, failures = _runner.run_suite(
+        client, "t1", "Refund capability", lambda c, e: None, True
+    )
+
+    assert failures == 0
+    assert client.test_runs.run.call_count == 1
+
+
 def test_resolve_suites_takes_an_id_or_a_name_and_refuses_an_unknown_one():
-    client = MagicMock()
-    client.test_suites.list.side_effect = lambda offset: {
+    pages = {
         0: {
             "test_suites": [{"test_suite_id": "t1", "name": "Baseline"}],
             "next_offset": 1,
@@ -161,11 +287,15 @@ def test_resolve_suites_takes_an_id_or_a_name_and_refuses_an_unknown_one():
             "test_suites": [{"test_suite_id": "t2", "name": "Refunds"}],
             "next_offset": None,
         },
-    }[offset]
+    }
+    client = MagicMock()
+    client.test_suites.list.side_effect = lambda offset: pages[offset]
 
-    assert runner.resolve_suites(client, ["Refunds", "t1"]) == {
+    assert _runner.resolve_suites(client, ["Refunds", "t1"]) == {
         "t2": "Refunds",
         "t1": "Baseline",
     }
-    with pytest.raises(ValueError, match="0 test suites match 'Nope'"):
-        runner.resolve_suites(client, ["Nope"])
+    with pytest.raises(
+        _runner.RunnerError, match="No test suite with the name or ID 'Nope'"
+    ):
+        _runner.resolve_suites(client, ["Nope"])

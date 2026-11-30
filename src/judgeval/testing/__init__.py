@@ -8,7 +8,9 @@ publish a version, then start runs against it.
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import inspect
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -100,6 +102,8 @@ class CheckResult(TypedDict):
     passed: bool
     reason: Optional[str]
     error_message: Optional[str]
+    #: The judge's name, or ``None`` if the judge was deleted.
+    judge_name: NotRequired[Optional[str]]
 
 
 class CaseResult(TypedDict):
@@ -123,11 +127,11 @@ class FinishedRun(TypedDict):
 
 
 #: Runs your agent on one case. Receives the case and the definition of
-#: the test environment it names, or ``None`` when it names none.
+#: the test environment it names, or ``None`` when it names none. May be async.
 RunCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
 
 #: Seconds between checks on whether a run's cases are scored.
-POLL_SECONDS = 5
+_POLL_SECONDS = 5
 
 
 def _segment(value: str) -> str:
@@ -588,6 +592,9 @@ class TestRunsFactory(ProjectScopedFactory):
     ``Tracer.test_case`` or by sending ``case["headers"]`` to a deployed agent.
     Each case is scored as soon as its trace arrives.
 
+    ``run`` does all of this for you: it starts a run, plays every case
+    through a function you give it, and waits for the scores.
+
     Examples:
         ```python
         run = client.test_runs.start(
@@ -660,27 +667,37 @@ class TestRunsFactory(ProjectScopedFactory):
     ) -> FinishedRun:
         """Start a run, play every case through your agent, and wait for the scores.
 
-        ``run_case(case, environment)`` runs your agent on one case. It is called
-        inside ``Tracer.test_case``, so the trace it produces is attached to
-        the case. ``environment`` is the definition of the test environment
-        the case names, or ``None``.
+        ``run_case(case, environment)`` runs your agent on one case; it may be
+        ``async``. It is called inside ``Tracer.test_case``, so the trace it
+        produces is attached to the case. ``environment`` is the case's own
+        copy of the test environment definition it names, or ``None``.
 
-        Cases run ``max_concurrency`` at a time, each in its own thread. An
-        exception from ``run_case`` is raised once the other cases have finished.
+        Cases run ``max_concurrency`` at a time, each in its own thread, so
+        keep per-case state out of module globals or pass ``1``. Call this
+        outside any active span: each case must be its own trace.
+
+        Every case is played even if ``run_case`` raises on one; a
+        ``RuntimeError`` naming the first such case is raised afterwards.
         Raises ``TimeoutError`` when cases are still unscored
         ``timeout_seconds`` after the last one was played, which usually means
         a case produced no trace.
+
+        A case with no checks has ``passed`` ``None``: it neither passed nor
+        failed.
 
         ```python
         def run_case(case, environment):
             support_agent(case["input"])
 
         finished = client.test_runs.run(test_suite_id, run_case, candidate="sonnet")
-        failed = [r for r in finished["results"] if not r["passed"]]
+        failed = [r for r in finished["results"] if r["passed"] is False]
         ```
         """
+        from judgeval.logger import judgeval_logger
         from judgeval.trace import Tracer
 
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
         run = self.start(
             test_suite_id,
             case_filter=case_filter,
@@ -693,25 +710,48 @@ class TestRunsFactory(ProjectScopedFactory):
 
         def run_one(case: StartedCase) -> None:
             name = case.get("environment")
-            definition = environments[name]["definition"] if name else None
+            # A copy, so a case that changes its environment cannot reach another.
+            definition = (
+                copy.deepcopy(environments[name]["definition"]) if name else None
+            )
             with Tracer.test_case(run_id, case["case_id"]):
-                run_case(case, definition)
+                result = run_case(case, definition)
+                if inspect.iscoroutine(result):
+                    asyncio.run(result)
 
         with ThreadPoolExecutor(max_concurrency) as pool:
             # A worker thread starts with an empty context, where no tracer is
             # active, so each case runs in a copy of this thread's context.
-            jobs = [(copy_context(), case) for case in run["cases"]]
-            list(pool.map(lambda job: job[0].run(run_one, job[1]), jobs))
-        Tracer.force_flush()
+            futures = {
+                case["case_id"]: pool.submit(copy_context().run, run_one, case)
+                for case in run["cases"]
+            }
+        if not Tracer.force_flush():
+            judgeval_logger.warning(
+                "Not every span was sent to Judgment; some cases may never be scored."
+            )
+        errors = {
+            case_id: error
+            for case_id, future in futures.items()
+            if (error := future.exception())
+        }
+        if errors:
+            case_id, error = next(iter(errors.items()))
+            raise RuntimeError(
+                f"run_case raised on {len(errors)} of {len(futures)} cases in run "
+                f"{run_id}, first on case {case_id}"
+            ) from error
 
         deadline = time.monotonic() + timeout_seconds
         while (summary := self.get(run_id))["cases_scored"] < summary["cases_total"]:
             if time.monotonic() > deadline:
+                total = summary["cases_total"]
                 raise TimeoutError(
-                    f"{summary['cases_scored']}/{summary['cases_total']} cases "
-                    f"scored in run {run_id} after {timeout_seconds:.0f}s"
+                    f"Run {run_id} is unfinished after {timeout_seconds:.0f}s: "
+                    f"{summary['cases_with_output']}/{total} traces arrived and "
+                    f"{summary['cases_scored']}/{total} cases are scored"
                 )
-            time.sleep(POLL_SECONDS)
+            time.sleep(_POLL_SECONDS)
         return {
             "run_id": run_id,
             "summary": summary,
