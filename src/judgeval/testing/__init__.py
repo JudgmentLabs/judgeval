@@ -122,9 +122,9 @@ class FinishedRun(TypedDict):
     results: List[CaseResult]
 
 
-#: Plays one case through your agent. Receives the case and the definition of
+#: Runs your agent on one case. Receives the case and the definition of
 #: the test environment it names, or ``None`` when it names none.
-PlayCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
+RunCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
 
 #: Seconds between checks on whether a run's cases are scored.
 POLL_SECONDS = 5
@@ -649,7 +649,7 @@ class TestRunsFactory(ProjectScopedFactory):
     def run(
         self,
         test_suite_id: str,
-        play: PlayCase,
+        run_case: RunCase,
         *,
         case_filter: Optional[Dict[str, Any]] = None,
         candidate: Optional[str] = None,
@@ -660,22 +660,22 @@ class TestRunsFactory(ProjectScopedFactory):
     ) -> FinishedRun:
         """Start a run, play every case through your agent, and wait for the scores.
 
-        ``play(case, environment)`` runs your agent on one case. It is called
+        ``run_case(case, environment)`` runs your agent on one case. It is called
         inside ``Tracer.test_case``, so the trace it produces is attached to
         the case. ``environment`` is the definition of the test environment
         the case names, or ``None``.
 
         Cases run ``max_concurrency`` at a time, each in its own thread. An
-        exception from ``play`` is raised once the other cases have finished.
+        exception from ``run_case`` is raised once the other cases have finished.
         Raises ``TimeoutError`` when cases are still unscored
         ``timeout_seconds`` after the last one was played, which usually means
         a case produced no trace.
 
         ```python
-        def play(case, environment):
+        def run_case(case, environment):
             support_agent(case["input"])
 
-        finished = client.test_runs.run(test_suite_id, play, candidate="sonnet")
+        finished = client.test_runs.run(test_suite_id, run_case, candidate="sonnet")
         failed = [r for r in finished["results"] if not r["passed"]]
         ```
         """
@@ -691,17 +691,17 @@ class TestRunsFactory(ProjectScopedFactory):
         run_id = run["run_id"]
         environments = run.get("environments", {})
 
-        def play_case(case: StartedCase) -> None:
+        def run_one(case: StartedCase) -> None:
             name = case.get("environment")
             definition = environments[name]["definition"] if name else None
             with Tracer.test_case(run_id, case["case_id"]):
-                play(case, definition)
+                run_case(case, definition)
 
         with ThreadPoolExecutor(max_concurrency) as pool:
             # A worker thread starts with an empty context, where no tracer is
             # active, so each case runs in a copy of this thread's context.
             jobs = [(copy_context(), case) for case in run["cases"]]
-            list(pool.map(lambda job: job[0].run(play_case, job[1]), jobs))
+            list(pool.map(lambda job: job[0].run(run_one, job[1]), jobs))
         Tracer.force_flush()
 
         deadline = time.monotonic() + timeout_seconds
@@ -759,7 +759,7 @@ __all__ = (
     "CheckResult",
     "EnvironmentDefinition",
     "FinishedRun",
-    "PlayCase",
+    "RunCase",
     "RunResults",
     "RunSummary",
     "StartedCase",

@@ -69,17 +69,17 @@ def test_run_times_out_when_a_case_is_never_scored(monkeypatch):
         )
 
 
-def test_init_writes_a_folder_that_load_play_can_read_and_refuses_to_replace_it(
+def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
     tmp_path, monkeypatch
 ):
     (tmp_path / "my_agent.py").write_text("def run_agent(input): return input\n")
-    monkeypatch.syspath_prepend(str(tmp_path))  # undoes load_play's own insert
+    monkeypatch.syspath_prepend(str(tmp_path))  # undoes load_run's own insert
 
     runner.init(tmp_path, "support-agent", ["Baseline"])
 
     config = json.loads((tmp_path / ".judgment" / "judgment.json").read_text())
     assert config == {"project": "support-agent", "suites": ["Baseline"]}
-    assert callable(runner.load_play(tmp_path))
+    assert callable(runner.load_run(tmp_path))
     with pytest.raises(FileExistsError):
         runner.init(tmp_path, "support-agent", [])
 

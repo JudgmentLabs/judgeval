@@ -66,7 +66,7 @@ def test_init(
         help="A test suite `judgeval test run` runs by default, by ID or name; repeat for each",
     ),
 ):
-    """Create .judgment/ in this folder: judgment.json and a play.py to fill in."""
+    """Create .judgment/ in this folder: judgment.json and a run.py to fill in."""
     from judgeval.testing import runner
 
     try:
@@ -97,7 +97,7 @@ def test_run(
         help="Run failed cases once more and count a case that then passes as passed",
     ),
 ):
-    """Play test suites through .judgment/play.py and exit non-zero if a case fails."""
+    """Run test suites through .judgment/run.py and exit non-zero if a case fails."""
     from judgeval.testing import runner
 
     failures = runner.run_suites(Path.cwd(), suites, candidate, retry_failures)

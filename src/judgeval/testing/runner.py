@@ -4,7 +4,7 @@ An agent keeps what Judgment runs in a ``.judgment/`` folder at its root:
 
     .judgment/
       judgment.json   # {"project": "...", "suites": ["<test suite ID or name>"]}
-      play.py         # def play(case, environment): run the agent on one case
+      run.py          # def run(case, environment): run the agent on one case
 
 ``judgeval test run`` plays every suite in ``judgment.json``, or the ones named
 with ``--suite``, and fails when a case fails. For anything this does not
@@ -21,17 +21,17 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 
-from judgeval.testing import CaseResult, PlayCase
+from judgeval.testing import CaseResult, RunCase
 
 CONFIG_DIR = ".judgment"
 
-PLAY_TEMPLATE = '''"""How Judgment's test suites run this agent. `judgeval test run` calls play() once per case."""
+RUN_TEMPLATE = '''"""How Judgment's test suites run this agent. `judgeval test run` calls run() once per case."""
 
 # Your agent's entry point, already traced with judgeval.
 from my_agent import run_agent
 
 
-def play(case, environment):
+def run(case, environment):
     """Run the agent on one case.
 
     `case["input"]` is what the case sends the agent. `environment` is the
@@ -50,7 +50,7 @@ def init(root: Path, project: str, suites: List[str]) -> List[Path]:
             {"project": project, "suites": suites}, indent=2
         )
         + "\n",
-        folder / "play.py": PLAY_TEMPLATE,
+        folder / "run.py": RUN_TEMPLATE,
     }
     if existing := [str(path) for path in files if path.exists()]:
         raise FileExistsError(f"Already exists: {', '.join(existing)}")
@@ -60,14 +60,14 @@ def init(root: Path, project: str, suites: List[str]) -> List[Path]:
     return list(files)
 
 
-def load_play(root: Path) -> PlayCase:
-    """The ``play`` function from ``.judgment/play.py``, imported with ``root`` on the path."""
+def load_run(root: Path) -> RunCase:
+    """The ``run`` function from ``.judgment/run.py``, imported with ``root`` on the path."""
     # The agent is imported relative to its root, the folder the command runs in.
     sys.path.insert(0, str(root))
-    module = runpy.run_path(str(root / CONFIG_DIR / "play.py"))
-    if not callable(play := module.get("play")):
-        raise ValueError(f"{CONFIG_DIR}/play.py must define play(case, environment)")
-    return cast(PlayCase, play)
+    module = runpy.run_path(str(root / CONFIG_DIR / "run.py"))
+    if not callable(run_case := module.get("run")):
+        raise ValueError(f"{CONFIG_DIR}/run.py must define run(case, environment)")
+    return cast(RunCase, run_case)
 
 
 def ci_metadata() -> Dict[str, Any]:
@@ -143,7 +143,7 @@ def run_suite(
     client: Any,
     suite_id: str,
     name: str,
-    play: PlayCase,
+    run_case: RunCase,
     retry_failures: bool,
     **start: Any,
 ) -> Tuple[str, int]:
@@ -153,14 +153,14 @@ def run_suite(
         url = run_url(client, suite_id, run_id)
         return f"[{label}]({url})" if url else f"{label} `{run_id}`"
 
-    finished = client.test_runs.run(suite_id, play, **start)
+    finished = client.test_runs.run(suite_id, run_case, **start)
     results, links = finished["results"], [link("run", finished["run_id"])]
     if retry_failures and any(not result["passed"] for result in results):
         # The agent and the judges are both models, so one retry of the failed
         # cases separates a flaky case from a real failure.
         retry = client.test_runs.run(
             suite_id,
-            play,
+            run_case,
             **start,
             case_filter={"kind": "last_failures", "run_id": finished["run_id"]},
         )
@@ -192,7 +192,7 @@ def run_suites(
 
     config = json.loads((root / CONFIG_DIR / "judgment.json").read_text())
     project = config["project"]
-    play = load_play(root)
+    run_case = load_run(root)
     # An agent that sets up its own tracer on import keeps it. Otherwise test
     # traces go to a development environment, apart from production traffic.
     if BaseTracer._get_proxy_provider().get_active_tracer() is None:
@@ -206,7 +206,7 @@ def run_suites(
             client,
             suite_id,
             name,
-            play,
+            run_case,
             retry_failures,
             candidate=candidate or os.getenv("GITHUB_SHA"),
             candidate_meta=ci_metadata(),
