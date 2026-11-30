@@ -10,7 +10,20 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any, Dict, List, Literal, Mapping, Optional, TypedDict, cast
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    TypedDict,
+    cast,
+)
 
 from typing_extensions import NotRequired
 
@@ -99,6 +112,22 @@ class CaseResult(TypedDict):
 
 class RunResults(TypedDict):
     results: List[CaseResult]
+
+
+class FinishedRun(TypedDict):
+    """A run whose cases have all been played and scored."""
+
+    run_id: str
+    summary: RunSummary
+    results: List[CaseResult]
+
+
+#: Plays one case through your agent. Receives the case and the definition of
+#: the test environment it names, or ``None`` when it names none.
+PlayCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
+
+#: Seconds between checks on whether a run's cases are scored.
+POLL_SECONDS = 5
 
 
 def _segment(value: str) -> str:
@@ -617,6 +646,78 @@ class TestRunsFactory(ProjectScopedFactory):
         )
         return cast(StartedRun, response)
 
+    def run(
+        self,
+        test_suite_id: str,
+        play: PlayCase,
+        *,
+        case_filter: Optional[Dict[str, Any]] = None,
+        candidate: Optional[str] = None,
+        candidate_meta: Optional[Dict[str, Any]] = None,
+        trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
+        max_concurrency: int = 4,
+        timeout_seconds: float = 900,
+    ) -> FinishedRun:
+        """Start a run, play every case through your agent, and wait for the scores.
+
+        ``play(case, environment)`` runs your agent on one case. It is called
+        inside ``Tracer.test_case``, so the trace it produces is attached to
+        the case. ``environment`` is the definition of the test environment
+        the case names, or ``None``.
+
+        Cases run ``max_concurrency`` at a time, each in its own thread. An
+        exception from ``play`` is raised once the other cases have finished.
+        Raises ``TimeoutError`` when cases are still unscored
+        ``timeout_seconds`` after the last one was played, which usually means
+        a case produced no trace.
+
+        ```python
+        def play(case, environment):
+            support_agent(case["input"])
+
+        finished = client.test_runs.run(test_suite_id, play, candidate="sonnet")
+        failed = [r for r in finished["results"] if not r["passed"]]
+        ```
+        """
+        from judgeval.trace import Tracer
+
+        run = self.start(
+            test_suite_id,
+            case_filter=case_filter,
+            candidate=candidate,
+            candidate_meta=candidate_meta,
+            trigger=trigger,
+        )
+        run_id = run["run_id"]
+        environments = run.get("environments", {})
+
+        def play_case(case: StartedCase) -> None:
+            name = case.get("environment")
+            definition = environments[name]["definition"] if name else None
+            with Tracer.test_case(run_id, case["case_id"]):
+                play(case, definition)
+
+        with ThreadPoolExecutor(max_concurrency) as pool:
+            # A worker thread starts with an empty context, where no tracer is
+            # active, so each case runs in a copy of this thread's context.
+            jobs = [(copy_context(), case) for case in run["cases"]]
+            list(pool.map(lambda job: job[0].run(play_case, job[1]), jobs))
+        Tracer.force_flush()
+
+        deadline = time.monotonic() + timeout_seconds
+        while (summary := self.get(run_id))["cases_scored"] < summary["cases_total"]:
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"{summary['cases_scored']}/{summary['cases_total']} cases "
+                    f"scored in run {run_id} after {timeout_seconds:.0f}s"
+                )
+            time.sleep(POLL_SECONDS)
+        return {
+            "run_id": run_id,
+            "summary": summary,
+            "results": self.results(run_id)["results"],
+        }
+
     def list(
         self, test_suite_id: str, offset: int = 0, limit: int = 50
     ) -> Dict[str, Any]:
@@ -657,6 +758,8 @@ __all__ = (
     "CaseResult",
     "CheckResult",
     "EnvironmentDefinition",
+    "FinishedRun",
+    "PlayCase",
     "RunResults",
     "RunSummary",
     "StartedCase",
