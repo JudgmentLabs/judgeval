@@ -328,6 +328,17 @@ class TestLinkedTraceTracing:
             marker.context.span_id, "016x"
         )
 
+    def test_start_linked_trace_emits_deprecation_warning(self, tracer):
+        from judgeval.trace.base_tracer import LINKED_TRACE_DEPRECATION
+
+        with pytest.warns(DeprecationWarning) as caught:
+            with BaseTracer.start_as_current_span("parent"):
+                with BaseTracer.start_linked_trace("child-root"):
+                    pass
+
+        assert [str(w.message) for w in caught] == [LINKED_TRACE_DEPRECATION]
+        assert caught[0].filename == __file__
+
     def test_start_linked_trace_propagates_baggage(self, tracer, collecting_exporter):
         with BaseTracer.start_as_current_span("parent"):
             BaseTracer.set_customer_id("cust-123")
