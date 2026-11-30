@@ -25,6 +25,7 @@ from typing import (
 from uuid import uuid4
 
 import orjson
+from typing_extensions import deprecated
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import (
     Span,
@@ -101,8 +102,8 @@ class LLMMetadata(TypedDict, total=False):
 
 LINKED_TRACE_DEPRECATION = (
     "Forked and linked traces (Tracer.observe(fork=True) and "
-    "Tracer.start_linked_trace) are deprecated and will be removed in the next "
-    "major version. Keep delegated work as nested spans in the parent trace."
+    "Tracer.start_linked_trace) are deprecated and will be removed in judgeval "
+    "2.0. Keep delegated work as nested spans in the parent trace."
 )
 
 
@@ -517,6 +518,7 @@ class BaseTracer(ABC):
             yield
 
     @staticmethod
+    @deprecated(LINKED_TRACE_DEPRECATION)
     @contextmanager
     def start_linked_trace(
         name: str,
@@ -539,11 +541,10 @@ class BaseTracer(ABC):
         Yields:
             The active linked trace root ``Span``.
 
-        .. deprecated::
-            Linked traces will be removed in the next major version. Keep
-            delegated work as nested spans in the parent trace.
+        Deprecated:
+            Linked traces will be removed in judgeval 2.0. Keep delegated
+            work as nested spans in the parent trace.
         """
-        warnings.warn(LINKED_TRACE_DEPRECATION, DeprecationWarning, stacklevel=3)
         with BaseTracer._start_linked_trace_context(
             name,
             attributes=attributes,
@@ -636,7 +637,7 @@ class BaseTracer(ABC):
             record_output: Capture and store the return value.
             disable_generator_yield_span: Suppress per-yield child spans for
                 generator functions.
-            fork: Deprecated; will be removed in the next major version.
+            fork: Deprecated; will be removed in judgeval 2.0.
                 If True, run the function in a new linked trace instead of
                 the current trace when an active parent span is available.
                 Otherwise, observation falls back to the normal behavior.

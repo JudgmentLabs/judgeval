@@ -1807,6 +1807,7 @@ dependencies = [
     { name = "pathspec" },
     { name = "requests" },
     { name = "typer" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]
@@ -1856,6 +1857,7 @@ requires-dist = [
     { name = "pydantic-monty", marker = "extra == 'monty'", specifier = "==1.6.0" },
     { name = "requests", specifier = ">=2.0" },
     { name = "typer", specifier = ">=0.9.0" },
+    { name = "typing-extensions", specifier = ">=4.5.0" },
 ]
 provides-extras = ["s3", "monty"]
 
