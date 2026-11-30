@@ -1,0 +1,285 @@
+"""The ``judgeval test`` commands: run test suites against the agent in this folder.
+
+An agent keeps what Judgment runs in a ``.judgment/`` folder at its root:
+
+    .judgment/
+      judgment.json   # {"project": "...", "suites": ["<test suite ID or name>"]}
+      run.py          # def run(case, environment): run the agent on one case
+
+``judgeval test run`` plays every suite in ``judgment.json``, or the ones named
+with ``--suite``, and fails when a case fails. For anything this does not
+cover, call ``client.test_runs.run`` from your own script.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import runpy
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, cast
+
+from judgeval.testing import CaseResult, RunCase
+
+if TYPE_CHECKING:
+    from judgeval import Judgeval
+
+CONFIG_DIR = ".judgment"
+
+RUN_TEMPLATE = '''"""How Judgment's test suites run this agent. `judgeval test run` calls run() once per case."""
+
+# Your agent's entry point, already traced with judgeval. Import it from the
+# agent's root folder: files next to this one are not importable.
+from my_agent import run_agent
+
+
+def run(case, environment):
+    """Run the agent on one case. May be async.
+
+    `case["input"]` is what the case sends the agent. `environment` is the
+    definition of the test environment the case names, or None: load its
+    `seed` and answer tool calls with judgeval.testing.canned_tool_result.
+
+    Cases run several at a time, each in its own thread, so keep per-case
+    state out of module globals, or pass --concurrency 1.
+    """
+    run_agent(case["input"])
+'''
+
+
+class RunnerError(Exception):
+    """Something the person running the command can fix; shown without a traceback."""
+
+
+def init(root: Path, project: str, suites: List[str]) -> List[Path]:
+    """Write the ``.judgment/`` folder's two files. Refuses to replace either."""
+    folder = root / CONFIG_DIR
+    files = {
+        folder / "judgment.json": json.dumps(
+            {"project": project, "suites": suites}, indent=2
+        )
+        + "\n",
+        folder / "run.py": RUN_TEMPLATE,
+    }
+    if existing := [str(path) for path in files if path.exists()]:
+        raise FileExistsError(f"Already exists: {', '.join(existing)}")
+    folder.mkdir(exist_ok=True)
+    for path, text in files.items():
+        path.write_text(text, encoding="utf-8")
+    return list(files)
+
+
+def load_config(root: Path) -> Tuple[str, List[str]]:
+    """The project name and the default test suites from ``.judgment/judgment.json``."""
+    path = root / CONFIG_DIR / "judgment.json"
+    if not path.is_file():
+        raise RunnerError(
+            f"No {CONFIG_DIR}/judgment.json in {root}. Run `judgeval test init` here first."
+        )
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise RunnerError(f"{path} is not valid JSON: {error}") from error
+    project = config.get("project") if isinstance(config, dict) else None
+    suites = config.get("suites", []) if isinstance(config, dict) else None
+    if not isinstance(project, str) or not project:
+        raise RunnerError(f'{path} needs "project": your Judgment project\'s name.')
+    if not isinstance(suites, list) or not all(isinstance(s, str) for s in suites):
+        raise RunnerError(
+            f'{path}: "suites" must be a list of test suite IDs or names.'
+        )
+    return project, suites
+
+
+def load_run(root: Path) -> RunCase:
+    """The ``run`` function from ``.judgment/run.py``, imported with ``root`` on the path."""
+    path = root / CONFIG_DIR / "run.py"
+    if not path.is_file():
+        raise RunnerError(
+            f"No {CONFIG_DIR}/run.py in {root}. Run `judgeval test init` here first."
+        )
+    # The agent is imported relative to its root, the folder the command runs in.
+    sys.path.insert(0, str(root))
+    module = runpy.run_path(str(path))
+    if not callable(run_case := module.get("run")):
+        raise RunnerError(f"{path} must define run(case, environment).")
+    return cast(RunCase, run_case)
+
+
+def ci_metadata() -> Dict[str, Any]:
+    """Where a GitHub Actions job came from: the keys the run page links from, and the commit."""
+    if os.getenv("GITHUB_ACTIONS") != "true":
+        return {}
+    repo = os.environ["GITHUB_REPOSITORY"]
+    event = json.loads(
+        Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")
+    )
+    pull = event.get("pull_request") or {}
+    meta = {
+        "repo": repo,
+        # On a pull request GITHUB_SHA is a temporary merge commit, not the branch's head.
+        "sha": pull.get("head", {}).get("sha") or os.environ["GITHUB_SHA"],
+        "job_url": f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+        "pr": pull.get("number"),
+        "pr_url": pull.get("html_url"),
+    }
+    return {key: value for key, value in meta.items() if value}
+
+
+def _pages(fetch: Any, key: str, **params: Any) -> Iterator[Dict[str, Any]]:
+    offset: Optional[int] = 0
+    while offset is not None:
+        page = fetch(**params, offset=offset)
+        yield from page[key]
+        offset = page["next_offset"]
+
+
+def resolve_suites(client: Judgeval, wanted: List[str]) -> Dict[str, str]:
+    """Map each wanted test suite, given by ID or exact name, to ``{ID: name}``."""
+    names = {
+        suite["test_suite_id"]: suite["name"]
+        for suite in _pages(client.test_suites.list, "test_suites")
+    }
+    ids = {name: suite_id for suite_id, name in names.items()}
+    found: Dict[str, str] = {}
+    for want in wanted:
+        suite_id = want if want in names else ids.get(want)
+        if suite_id is None:
+            raise RunnerError(
+                f"No test suite with the name or ID {want!r} in this project."
+            )
+        found[suite_id] = names[suite_id]
+    return found
+
+
+def run_url(client: Judgeval, suite_id: str, run_id: str) -> Optional[str]:
+    """The run's page in the Judgment app, or None when the app's address is unknown."""
+    api = client._internal_client.base_url
+    # ponytail: the app's host is the API's with "api." swapped for "app.";
+    # take the address from the server once the start-run response returns it.
+    app, swapped = re.subn(r"\bapi\.", "app.", api, count=1)
+    if not swapped:
+        return None
+    return (
+        f"{app.rstrip('/')}/org/{client._organization_id}/project/{client._project_id}"
+        f"/offline-tests/{suite_id}/runs/{run_id}"
+    )
+
+
+def _link(client: Judgeval, suite_id: str, label: str, run_id: str) -> str:
+    url = run_url(client, suite_id, run_id)
+    return f"[{label}]({url})" if url else f"{label} `{run_id}`"
+
+
+def report(
+    name: str, results: List[CaseResult], case_names: Dict[str, str], links: List[str]
+) -> str:
+    """One suite's result as Markdown: the pass count, then each failed check."""
+    # A case with no checks has passed None: it neither passed nor failed.
+    passed = sum(result["passed"] is True for result in results)
+    lines = [f"### {name}: {passed}/{len(results)} passed ({', '.join(links)})"]
+    for result in results:
+        if result["passed"] is not False:
+            continue
+        lines.append(f"- **{case_names.get(result['case_id'], result['case_id'])}**")
+        for check in result["checks"]:
+            if not check["passed"]:
+                judge = check.get("judge_name") or check["judge_id"]
+                got = check["error_message"] or check["judge_output"]
+                lines.append(
+                    f"  - {judge}: expected {check['op']} `{check['expected']}`, got `{got}`"
+                )
+    return "\n".join(lines)
+
+
+def run_suite(
+    client: Judgeval,
+    suite_id: str,
+    name: str,
+    run_case: RunCase,
+    retry_failures: bool,
+    **run_options: Any,
+) -> Tuple[str, int]:
+    """Run one suite. Returns its report and how many cases failed."""
+    finished = client.test_runs.run(suite_id, run_case, **run_options)
+    results = finished["results"]
+    links = [_link(client, suite_id, "run", finished["run_id"])]
+    if retry_failures and any(result["passed"] is False for result in results):
+        # The agent and the judges are both models, so one retry of the failed
+        # cases separates a flaky case from a real failure.
+        retry = client.test_runs.run(
+            suite_id,
+            run_case,
+            **run_options,
+            case_filter={"kind": "last_failures", "run_id": finished["run_id"]},
+        )
+        links.append(_link(client, suite_id, "retry of failed cases", retry["run_id"]))
+        retried = {result["case_id"]: result for result in retry["results"]}
+        results = [retried.get(result["case_id"], result) for result in results]
+
+    failures = sum(result["passed"] is False for result in results)
+    case_names = (
+        {
+            case["case_id"]: case["name"]
+            for case in _pages(
+                client.test_suites.list_cases, "cases", test_suite_id=suite_id
+            )
+            if case.get("name")
+        }
+        if failures
+        else {}
+    )
+    return report(name, results, case_names, links), failures
+
+
+def _emit(text: str) -> None:
+    """Print a suite's report and add it to the GitHub Actions job summary."""
+    print(text, end="\n\n", flush=True)
+    if summary_path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write(text + "\n\n")
+
+
+def run_suites(
+    root: Path,
+    suites: List[str],
+    candidate: Optional[str],
+    retry_failures: bool,
+    concurrency: int,
+) -> int:
+    """Run the named suites, or every suite in ``judgment.json``. Returns how many cases failed."""
+    from judgeval import Judgeval, Tracer
+    from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
+
+    project, configured = load_config(root)
+    wanted = suites or configured
+    if not wanted:
+        raise RunnerError(
+            f'No test suites to run: list them under "suites" in {CONFIG_DIR}/judgment.json '
+            "or pass --suite."
+        )
+    run_case = load_run(root)
+    # An agent that sets up its own tracer on import keeps it. Otherwise test
+    # traces go to a development environment, apart from production traffic.
+    if JudgmentTracerProvider.get_instance().get_active_tracer() is None:
+        Tracer.init(project_name=project, environment="development")
+
+    client = Judgeval(project_name=project)
+    meta = ci_metadata()
+    run_options = {
+        "candidate": candidate or meta.get("sha"),
+        "candidate_meta": meta,
+        "trigger": "ci" if os.getenv("CI", "").lower() in ("true", "1") else "manual",
+        "max_concurrency": concurrency,
+    }
+    failures = 0
+    for suite_id, name in resolve_suites(client, wanted).items():
+        # Reported as each suite finishes, so a later suite's error loses nothing.
+        suite_report, failed = run_suite(
+            client, suite_id, name, run_case, retry_failures, **run_options
+        )
+        _emit(suite_report)
+        failures += failed
+    return failures

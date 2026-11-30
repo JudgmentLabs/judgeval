@@ -42,6 +42,86 @@ scorer_app = typer.Typer(
 
 app.add_typer(scorer_app, name="scorer", help="Commands to manage Code judges")
 
+test_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    pretty_exceptions_show_locals=False,
+    pretty_exceptions_short=False,
+    rich_help_panel=None,
+    rich_markup_mode=None,
+)
+
+app.add_typer(
+    test_app, name="test", help="Run test suites against the agent in this folder"
+)
+
+
+@test_app.command("init")
+def test_init(
+    project_name: str = typer.Option(..., "--project", "-p", help="Project name"),
+    suites: list[str] = typer.Option(
+        [],
+        "--suite",
+        "-s",
+        help="A test suite `judgeval test run` runs by default, by ID or name; repeat for each",
+    ),
+):
+    """Create .judgment/ in this folder: judgment.json and a run.py to fill in."""
+    from judgeval.testing import _runner
+
+    try:
+        written = _runner.init(Path.cwd(), project_name, suites)
+    except FileExistsError as error:
+        raise typer.BadParameter(str(error))
+    for path in written:
+        typer.echo(f"Wrote {path.relative_to(Path.cwd())}")
+
+
+@test_app.command("run")
+def test_run(
+    suites: list[str] = typer.Option(
+        [],
+        "--suite",
+        "-s",
+        help="Run this test suite, by ID or name, instead of the ones in judgment.json; repeat for each",
+    ),
+    candidate: str = typer.Option(
+        None,
+        "--candidate",
+        help="What is being tested, such as a git SHA or a model name",
+    ),
+    retry_failures: bool = typer.Option(
+        False,
+        "--retry-failures",
+        help="Run failed cases once more and count a case that then passes as passed",
+    ),
+    concurrency: int = typer.Option(
+        4, "--concurrency", min=1, help="How many cases to run at a time"
+    ),
+):
+    """Run test suites through .judgment/run.py.
+
+    Exits 1 if a case fails, and 2 if the suites could not be run.
+    """
+    import traceback
+
+    from judgeval.testing import _runner
+
+    try:
+        failures = _runner.run_suites(
+            Path.cwd(), suites, candidate, retry_failures, concurrency
+        )
+    except (_runner.RunnerError, TimeoutError, JudgmentAPIError) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(2)
+    except Exception:
+        # The agent's own error, or a bug: the traceback is what the user needs.
+        traceback.print_exc()
+        raise typer.Exit(2)
+    if failures:
+        typer.echo(f"{failures} test case(s) failed", err=True)
+        raise typer.Exit(1)
+
 
 @app.command(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True}
