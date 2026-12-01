@@ -40,7 +40,8 @@ def run(case, environment):
 
     `case["input"]` is what the case sends the agent. `environment` is the
     definition of the test environment the case names, or None: load its
-    `seed` and answer tool calls with judgeval.testing.canned_tool_result.
+    `seed` here. Tool functions marked @judgeval.testing.mockable answer from
+    its canned results on their own.
 
     Cases run several at a time, each in its own thread, so keep per-case
     state out of module globals, or pass --concurrency 1.
