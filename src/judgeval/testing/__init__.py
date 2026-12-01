@@ -10,21 +10,26 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import inspect
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Mapping,
     Optional,
     TypedDict,
+    TypeVar,
     cast,
+    overload,
 )
 
 from typing_extensions import NotRequired
@@ -166,6 +171,108 @@ def canned_tool_result(
         if rule.get("match", {}).items() <= arguments.items():
             return copy.deepcopy(rule["return"])
     return NO_MATCH
+
+
+_ENVIRONMENT: ContextVar[Optional[EnvironmentDefinition]] = ContextVar(
+    "judgment_test_environment", default=None
+)
+
+_Tool = TypeVar("_Tool", bound=Callable[..., Any])
+
+
+def current_environment() -> Optional[EnvironmentDefinition]:
+    """The test environment of the case being run, or ``None``.
+
+    ``None`` outside a test run, and for a case that names no environment.
+    Read its ``seed`` to set up the data the case starts from.
+    """
+    return _ENVIRONMENT.get()
+
+
+@contextmanager
+def use_environment(definition: Optional[EnvironmentDefinition]) -> Iterator[None]:
+    """Run the block in a test environment.
+
+    ``client.test_runs.run`` does this around each case. Use it when you play
+    the cases yourself, around the call that runs your agent on one case.
+    """
+    token = _ENVIRONMENT.set(definition)
+    try:
+        yield
+    finally:
+        _ENVIRONMENT.reset(token)
+
+
+@overload
+def mockable(func: _Tool) -> _Tool: ...
+
+
+@overload
+def mockable(*, name: str) -> Callable[[_Tool], _Tool]: ...
+
+
+def mockable(func: Optional[_Tool] = None, *, name: Optional[str] = None) -> Any:
+    """Let a test environment answer this tool instead of running it.
+
+    While a test case runs in an environment that has a matching rule for the
+    tool, a call returns the rule's canned result and the function does not
+    run. Every other call runs the function: in production, in a case with no
+    environment, and when no rule matches the arguments. Rules are matched as
+    in ``canned_tool_result``, against the call's arguments by parameter name,
+    defaults included; ``**kwargs`` counts as one parameter. The tool's name
+    is the function's name unless ``name`` is given. Works on sync and async
+    functions, not on generators.
+
+    ```python
+    @Tracer.observe(span_type="tool")
+    @mockable
+    def create_ticket(summary: str, priority: str = "normal") -> dict:
+        return ticket_service.create(summary, priority)
+    ```
+
+    Put it under ``Tracer.observe`` so a canned result is traced like a real
+    one. It reaches tool functions called in the agent's own process, not
+    tools served by another process. A call made on a thread you start sees
+    the environment only if the thread runs in a copy of the context
+    (``asyncio.to_thread`` or ``copy_context().run``); on any other thread the
+    real tool runs.
+    """
+
+    def decorate(tool: _Tool) -> _Tool:
+        if inspect.isgeneratorfunction(tool) or inspect.isasyncgenfunction(tool):
+            raise TypeError(f"@mockable does not take a generator: {tool.__name__}")
+        tool_name = name or tool.__name__
+        signature = inspect.signature(tool)
+
+        def canned(args: Any, kwargs: Any) -> Any:
+            definition = _ENVIRONMENT.get()
+            if not definition:
+                return NO_MATCH
+            try:
+                bound = signature.bind(*args, **kwargs)
+            except TypeError:
+                # Not a call the tool accepts: let the tool raise its own error.
+                return NO_MATCH
+            bound.apply_defaults()
+            return canned_tool_result(definition, tool_name, bound.arguments)
+
+        if inspect.iscoroutinefunction(tool):
+
+            @functools.wraps(tool)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                result = canned(args, kwargs)
+                return await tool(*args, **kwargs) if result is NO_MATCH else result
+
+            return cast(_Tool, async_wrapper)
+
+        @functools.wraps(tool)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            result = canned(args, kwargs)
+            return tool(*args, **kwargs) if result is NO_MATCH else result
+
+        return cast(_Tool, wrapper)
+
+    return decorate(func) if func is not None else decorate
 
 
 class TestSuitesClient:
@@ -610,8 +717,9 @@ class TestRunsFactory(ProjectScopedFactory):
         ```
 
     A case that names a test environment carries it as ``case["environment"]``,
-    a key of ``run["environments"]``. Load that definition's ``seed`` before
-    the case, and answer its tool calls with ``canned_tool_result``.
+    a key of ``run["environments"]``. ``run`` plays each case in its
+    environment, so tools marked ``@mockable`` answer from it. If you play the
+    cases yourself, wrap each one in ``use_environment``.
     """
 
     __slots__ = ()
@@ -670,7 +778,9 @@ class TestRunsFactory(ProjectScopedFactory):
         ``run_case(case, environment)`` runs your agent on one case; it may be
         ``async``. It is called inside ``Tracer.test_case``, so the trace it
         produces is attached to the case. ``environment`` is the case's own
-        copy of the test environment definition it names, or ``None``.
+        copy of the test environment definition it names, or ``None``. Tools
+        marked ``@mockable`` answer from it without any code in ``run_case``;
+        load its ``seed`` yourself.
 
         Cases run ``max_concurrency`` at a time, each in its own thread, so
         keep per-case state out of module globals or pass ``1``. Call this
@@ -714,7 +824,7 @@ class TestRunsFactory(ProjectScopedFactory):
             definition = (
                 copy.deepcopy(environments[name]["definition"]) if name else None
             )
-            with Tracer.test_case(run_id, case["case_id"]):
+            with Tracer.test_case(run_id, case["case_id"]), use_environment(definition):
                 result = run_case(case, definition)
                 if inspect.iscoroutine(result):
                     asyncio.run(result)
@@ -811,4 +921,7 @@ __all__ = (
     "TestSuitesClient",
     "TestSuitesFactory",
     "canned_tool_result",
+    "current_environment",
+    "mockable",
+    "use_environment",
 )

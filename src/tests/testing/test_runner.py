@@ -89,6 +89,52 @@ def test_run_gives_each_case_its_own_copy_of_its_environment_and_returns_the_res
     }
 
 
+def test_run_answers_mockable_tools_from_each_cases_environment_sync_or_async():
+    urgent_is_down = [{"match": {"priority": "urgent"}, "return": {"error": "down"}}]
+    environments = {
+        "down@1": {
+            "description": None,
+            "definition": {"tools": {"create_ticket": urgent_is_down}},
+        }
+    }
+    runs = _runs(
+        _started(_case("c1", "down@1"), _case("c2"), environments=environments),
+        SCORED,
+        {"results": []},
+    )
+
+    @testing.mockable
+    def create_ticket(summary, priority="normal"):
+        return {"ticket": summary}
+
+    @testing.mockable(name="create_ticket")
+    async def file_ticket(summary, priority="normal"):
+        return {"ticket": summary}
+
+    seen = {}
+
+    async def run_case(case, environment):
+        seen[case["case_id"]] = [
+            create_ticket("a", priority="urgent"),
+            create_ticket("b"),
+            await file_ticket("c", "urgent"),
+        ]
+
+    runs.run("t1", run_case)
+
+    assert seen == {
+        "c1": [{"error": "down"}, {"ticket": "b"}, {"error": "down"}],
+        "c2": [{"ticket": "a"}, {"ticket": "b"}, {"ticket": "c"}],
+    }
+    assert create_ticket("d", "urgent") == {"ticket": "d"}
+    with testing.use_environment({"tools": {"create_ticket": urgent_is_down}}):
+        assert testing.current_environment() is not None
+        with pytest.raises(TypeError, match=r"create_ticket\(\) missing"):
+            create_ticket()
+    with pytest.raises(TypeError, match="generator"):
+        testing.mockable(lambda: (yield))
+
+
 @pytest.fixture
 def exported_spans():
     """A real tracer whose finished spans are collected instead of sent."""

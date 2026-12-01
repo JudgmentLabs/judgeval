@@ -3,8 +3,10 @@
 import os
 import subprocess
 import sys
+import traceback
 import typer
 import re
+from contextlib import contextmanager
 from pathlib import Path
 import json
 from typing import Optional
@@ -15,7 +17,7 @@ from judgeval.internal.api import JudgmentSyncClient
 from judgeval.api import JudgmentApiClient
 from judgeval.env import JUDGMENT_API_URL
 from judgeval.logger import judgeval_logger
-from judgeval.exceptions import JudgmentAPIError
+from judgeval.exceptions import JudgmentAPIError, JudgmentProjectNotFoundError
 from judgeval.version import get_version
 from judgeval.utils.url import url_for
 from judgeval.judges.function_judge import OutputType
@@ -53,6 +55,21 @@ test_app = typer.Typer(
 
 app.add_typer(
     test_app, name="test", help="Run test suites against the agent in this folder"
+)
+
+env_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    pretty_exceptions_show_locals=False,
+    pretty_exceptions_short=False,
+    rich_help_panel=None,
+    rich_markup_mode=None,
+)
+
+test_app.add_typer(
+    env_app,
+    name="env",
+    help="Keep test environments as files in .judgment/environments/",
 )
 
 
@@ -103,24 +120,76 @@ def test_run(
 
     Exits 1 if a case fails, and 2 if the suites could not be run.
     """
-    import traceback
-
     from judgeval.testing import _runner
 
-    try:
+    with _exit_2_on_error():
         failures = _runner.run_suites(
             Path.cwd(), suites, candidate, retry_failures, concurrency
         )
-    except (_runner.RunnerError, TimeoutError, JudgmentAPIError) as error:
+    if failures:
+        typer.echo(f"{failures} test case(s) failed", err=True)
+        raise typer.Exit(1)
+
+
+@contextmanager
+def _exit_2_on_error():
+    """Report why a `judgeval test` command could not do its job, and exit 2."""
+    from judgeval.testing._runner import RunnerError
+
+    try:
+        yield
+    except (
+        RunnerError,
+        TimeoutError,
+        JudgmentAPIError,
+        JudgmentProjectNotFoundError,
+    ) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(2)
     except Exception:
         # The agent's own error, or a bug: the traceback is what the user needs.
         traceback.print_exc()
         raise typer.Exit(2)
-    if failures:
-        typer.echo(f"{failures} test case(s) failed", err=True)
-        raise typer.Exit(1)
+
+
+def _project_client():
+    """A client for the project that .judgment/judgment.json names."""
+    from judgeval import Judgeval
+    from judgeval.testing._runner import load_config
+
+    project, _ = load_config(Path.cwd())
+    return Judgeval(project_name=project)
+
+
+@env_app.command("push")
+def test_env_push(
+    names: list[str] = typer.Argument(
+        None, help="Environments to publish; every file when none is named"
+    ),
+):
+    """Publish the test environments in .judgment/environments/.
+
+    Creates an environment Judgment does not have, and adds a version when a
+    file's definition differs from the latest one. Versions never change.
+    """
+    from judgeval.testing import _environments
+
+    with _exit_2_on_error():
+        for line in _environments.push(_project_client(), Path.cwd(), names or []):
+            typer.echo(line)
+
+
+@env_app.command("pull")
+def test_env_pull():
+    """Write a file in .judgment/environments/ for each of the project's test environments.
+
+    Writes the latest version of each, and never replaces a file.
+    """
+    from judgeval.testing import _environments
+
+    with _exit_2_on_error():
+        for line in _environments.pull(_project_client(), Path.cwd()):
+            typer.echo(line)
 
 
 @app.command(
