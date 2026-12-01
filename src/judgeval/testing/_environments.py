@@ -52,6 +52,11 @@ def _read(path: Path) -> Tuple[Optional[str], Dict[str, Any]]:
     return description, {key: data[key] for key in DEFINITION_KEYS if key in data}
 
 
+def _canonical(definition: Dict[str, Any]) -> str:
+    """The definition as JSON text, so that ``true`` and ``1`` differ, as they do to Judgment."""
+    return json.dumps(definition, sort_keys=True)
+
+
 def _latest_versions(client: Judgeval) -> Dict[str, int]:
     listing = client.test_environments.list()["test_environments"]
     return {environment["name"]: environment["version"] for environment in listing}
@@ -88,7 +93,7 @@ def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
             yield f"{name}@{created['version']} created"
             continue
         published = client.test_environments.get(name, version)
-        if published["definition"] != definition:
+        if _canonical(published["definition"]) != _canonical(definition):
             added = client.test_environments.add_version(name, definition, description)
             yield (
                 f"{name}@{added['version']} added; cases that name "

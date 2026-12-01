@@ -125,6 +125,16 @@ def test_pull_keeps_a_file_saved_while_its_version_was_being_fetched(tmp_path):
     assert json.loads(saved.read_text()) == {"seed": {"mine": True}}
 
 
+def test_push_adds_a_version_when_a_value_changes_from_true_to_1(tmp_path):
+    published = {"tools": {"lookup": [{"return": {"found": True}}]}}
+    _write(tmp_path, "edge", {"tools": {"lookup": [{"return": {"found": 1}}]}})
+    client = _client({"edge": (1, published)})
+
+    assert list(_environments.push(client, tmp_path, ["edge"]))[0].startswith(
+        "edge@2 added"
+    )
+
+
 def test_push_publishes_nothing_when_any_file_cannot_be_published(tmp_path):
     _write(tmp_path, "baseline", DOWN)
     _write(tmp_path, "Bad.Name", DOWN)
