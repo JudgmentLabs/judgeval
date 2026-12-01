@@ -177,7 +177,7 @@ _ENVIRONMENT: ContextVar[Optional[EnvironmentDefinition]] = ContextVar(
     "judgment_test_environment", default=None
 )
 
-Tool = TypeVar("Tool", bound=Callable[..., Any])
+_Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
 def current_environment() -> Optional[EnvironmentDefinition]:
@@ -204,14 +204,14 @@ def use_environment(definition: Optional[EnvironmentDefinition]) -> Iterator[Non
 
 
 @overload
-def mockable(func: Tool) -> Tool: ...
+def mockable(func: _Tool) -> _Tool: ...
 
 
 @overload
-def mockable(*, name: str) -> Callable[[Tool], Tool]: ...
+def mockable(*, name: str) -> Callable[[_Tool], _Tool]: ...
 
 
-def mockable(func: Optional[Tool] = None, *, name: Optional[str] = None) -> Any:
+def mockable(func: Optional[_Tool] = None, *, name: Optional[str] = None) -> Any:
     """Let a test environment answer this tool instead of running it.
 
     While a test case runs in an environment that has a matching rule for the
@@ -219,8 +219,9 @@ def mockable(func: Optional[Tool] = None, *, name: Optional[str] = None) -> Any:
     run. Every other call runs the function: in production, in a case with no
     environment, and when no rule matches the arguments. Rules are matched as
     in ``canned_tool_result``, against the call's arguments by parameter name,
-    defaults included. The tool's name is the function's name unless ``name``
-    is given. Works on sync and async functions.
+    defaults included; ``**kwargs`` counts as one parameter. The tool's name
+    is the function's name unless ``name`` is given. Works on sync and async
+    functions, not on generators.
 
     ```python
     @Tracer.observe(span_type="tool")
@@ -231,10 +232,15 @@ def mockable(func: Optional[Tool] = None, *, name: Optional[str] = None) -> Any:
 
     Put it under ``Tracer.observe`` so a canned result is traced like a real
     one. It reaches tool functions called in the agent's own process, not
-    tools served by another process.
+    tools served by another process. A call made on a thread you start sees
+    the environment only if the thread runs in a copy of the context
+    (``asyncio.to_thread`` or ``copy_context().run``); on any other thread the
+    real tool runs.
     """
 
-    def decorate(tool: Tool) -> Tool:
+    def decorate(tool: _Tool) -> _Tool:
+        if inspect.isgeneratorfunction(tool) or inspect.isasyncgenfunction(tool):
+            raise TypeError(f"@mockable does not take a generator: {tool.__name__}")
         tool_name = name or tool.__name__
         signature = inspect.signature(tool)
 
@@ -242,7 +248,11 @@ def mockable(func: Optional[Tool] = None, *, name: Optional[str] = None) -> Any:
             definition = _ENVIRONMENT.get()
             if not definition:
                 return NO_MATCH
-            bound = signature.bind(*args, **kwargs)
+            try:
+                bound = signature.bind(*args, **kwargs)
+            except TypeError:
+                # Not a call the tool accepts: let the tool raise its own error.
+                return NO_MATCH
             bound.apply_defaults()
             return canned_tool_result(definition, tool_name, bound.arguments)
 
@@ -253,14 +263,14 @@ def mockable(func: Optional[Tool] = None, *, name: Optional[str] = None) -> Any:
                 result = canned(args, kwargs)
                 return await tool(*args, **kwargs) if result is NO_MATCH else result
 
-            return cast(Tool, async_wrapper)
+            return cast(_Tool, async_wrapper)
 
         @functools.wraps(tool)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             result = canned(args, kwargs)
             return tool(*args, **kwargs) if result is NO_MATCH else result
 
-        return cast(Tool, wrapper)
+        return cast(_Tool, wrapper)
 
     return decorate(func) if func is not None else decorate
 
