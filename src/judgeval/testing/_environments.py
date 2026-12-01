@@ -116,8 +116,9 @@ def pull(client: Judgeval, root: Path) -> Iterator[str]:
     folder.mkdir(parents=True, exist_ok=True)
     for name, version in latest.items():
         path = folder / f"{name}.json"
+        skipped = f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists"
         if path.exists():
-            yield f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists"
+            yield skipped
             continue
         environment = client.test_environments.get(name, version)
         description = environment.get("description")
@@ -125,7 +126,11 @@ def pull(client: Judgeval, root: Path) -> Iterator[str]:
             **({"description": description} if description else {}),
             **environment["definition"],
         }
-        path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        try:
+            # "x" refuses a file created while the version was being fetched.
+            with path.open("x", encoding="utf-8") as file:
+                file.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        except FileExistsError:
+            yield skipped
+            continue
         yield f"{name}@{version} written to {ENVIRONMENTS_DIR}/{path.name}"

@@ -108,6 +108,23 @@ def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_
     ]
 
 
+def test_pull_keeps_a_file_saved_while_its_version_was_being_fetched(tmp_path):
+    client = _client({"baseline": (1, DOWN)})
+    fetch = client.test_environments.get.side_effect
+
+    def save_then_fetch(name, version):
+        _write(tmp_path, name, {"seed": {"mine": True}})
+        return fetch(name, version)
+
+    client.test_environments.get.side_effect = save_then_fetch
+
+    assert list(_environments.pull(client, tmp_path)) == [
+        "baseline@1 skipped: .judgment/environments/baseline.json exists"
+    ]
+    saved = tmp_path / ".judgment" / "environments" / "baseline.json"
+    assert json.loads(saved.read_text()) == {"seed": {"mine": True}}
+
+
 def test_push_publishes_nothing_when_any_file_cannot_be_published(tmp_path):
     _write(tmp_path, "baseline", DOWN)
     _write(tmp_path, "Bad.Name", DOWN)
