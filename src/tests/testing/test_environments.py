@@ -49,7 +49,7 @@ def test_push_creates_a_new_environment_adds_a_changed_one_and_leaves_the_rest(
     _write(tmp_path, "edge", {"seed": {"orders": [2]}})
     client = _client({"baseline": (3, {"seed": {"orders": [1]}}), "edge": (1, {})})
 
-    lines = _environments.push(client, tmp_path, [])
+    lines = list(_environments.push(client, tmp_path, []))
 
     assert lines == [
         "baseline@3 unchanged",
@@ -69,20 +69,20 @@ def test_push_publishes_only_the_named_files_and_refuses_a_name_with_no_file(tmp
     _write(tmp_path, "ticket-down", DOWN)
     client = _client({})
 
-    assert _environments.push(client, tmp_path, ["ticket-down"]) == [
+    assert list(_environments.push(client, tmp_path, ["ticket-down"])) == [
         "ticket-down@1 created"
     ]
     with pytest.raises(
         RunnerError, match="No file in .judgment/environments/ for: nope"
     ):
-        _environments.push(client, tmp_path, ["nope"])
+        list(_environments.push(client, tmp_path, ["nope"]))
 
 
 def test_push_refuses_a_file_with_a_key_an_environment_does_not_take(tmp_path):
     _write(tmp_path, "baseline", {"seeds": {}})
 
     with pytest.raises(RunnerError, match="does not take: seeds"):
-        _environments.push(_client({}), tmp_path, [])
+        list(_environments.push(_client({}), tmp_path, []))
 
 
 def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_path):
@@ -92,7 +92,7 @@ def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_
         {"name": "baseline", "version": 1}
     )
 
-    lines = _environments.pull(client, tmp_path)
+    lines = list(_environments.pull(client, tmp_path))
 
     assert lines == [
         "ticket-down@2 written to .judgment/environments/ticket-down.json",
@@ -103,9 +103,42 @@ def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_
         "description": "About ticket-down.",
         **DOWN,
     }
-    assert _environments.push(client, tmp_path, ["ticket-down"]) == [
+    assert list(_environments.push(client, tmp_path, ["ticket-down"])) == [
         "ticket-down@2 unchanged"
     ]
+
+
+def test_push_publishes_nothing_when_any_file_cannot_be_published(tmp_path):
+    _write(tmp_path, "baseline", DOWN)
+    _write(tmp_path, "Bad.Name", DOWN)
+    client = _client({})
+
+    with pytest.raises(RunnerError, match="Bad.Name"):
+        list(_environments.push(client, tmp_path, []))
+
+    client.test_environments.create.assert_not_called()
+
+
+def test_push_publishes_a_repeated_name_once_and_says_when_only_a_description_differs(
+    tmp_path,
+):
+    _write(tmp_path, "edge", {**DOWN, "description": "New words."})
+    _write(tmp_path, "new", DOWN)
+    client = _client({"edge": (1, DOWN)})
+
+    assert list(_environments.push(client, tmp_path, ["new", "new", "edge"])) == [
+        "new@1 created",
+        "edge@1 unchanged; its description differs and is published with the "
+        "next change to the definition",
+    ]
+    client.test_environments.add_version.assert_not_called()
+
+
+def test_pull_says_so_when_the_project_has_no_environments(tmp_path):
+    assert list(_environments.pull(_client({}), tmp_path)) == [
+        "This project has no test environments."
+    ]
+    assert not (tmp_path / ".judgment").exists()
 
 
 def test_env_push_exits_2_with_a_message_outside_a_judgment_folder(

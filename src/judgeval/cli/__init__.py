@@ -17,7 +17,7 @@ from judgeval.internal.api import JudgmentSyncClient
 from judgeval.api import JudgmentApiClient
 from judgeval.env import JUDGMENT_API_URL
 from judgeval.logger import judgeval_logger
-from judgeval.exceptions import JudgmentAPIError
+from judgeval.exceptions import JudgmentAPIError, JudgmentProjectNotFoundError
 from judgeval.version import get_version
 from judgeval.utils.url import url_for
 from judgeval.judges.function_judge import OutputType
@@ -138,7 +138,12 @@ def _exit_2_on_error():
 
     try:
         yield
-    except (RunnerError, TimeoutError, JudgmentAPIError) as error:
+    except (
+        RunnerError,
+        TimeoutError,
+        JudgmentAPIError,
+        JudgmentProjectNotFoundError,
+    ) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(2)
     except Exception:
@@ -170,9 +175,8 @@ def test_env_push(
     from judgeval.testing import _environments
 
     with _exit_2_on_error():
-        lines = _environments.push(_project_client(), Path.cwd(), names or [])
-    for line in lines:
-        typer.echo(line)
+        for line in _environments.push(_project_client(), Path.cwd(), names or []):
+            typer.echo(line)
 
 
 @env_app.command("pull")
@@ -184,9 +188,8 @@ def test_env_pull():
     from judgeval.testing import _environments
 
     with _exit_2_on_error():
-        lines = _environments.pull(_project_client(), Path.cwd())
-    for line in lines:
-        typer.echo(line)
+        for line in _environments.pull(_project_client(), Path.cwd()):
+            typer.echo(line)
 
 
 @app.command(

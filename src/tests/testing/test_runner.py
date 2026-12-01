@@ -126,8 +126,13 @@ def test_run_answers_mockable_tools_from_each_cases_environment_sync_or_async():
         "c1": [{"error": "down"}, {"ticket": "b"}, {"error": "down"}],
         "c2": [{"ticket": "a"}, {"ticket": "b"}, {"ticket": "c"}],
     }
-    assert testing.current_environment() is None
     assert create_ticket("d", "urgent") == {"ticket": "d"}
+    with testing.use_environment({"tools": {"create_ticket": urgent_is_down}}):
+        assert testing.current_environment() is not None
+        with pytest.raises(TypeError, match=r"create_ticket\(\) missing"):
+            create_ticket()
+    with pytest.raises(TypeError, match="generator"):
+        testing.mockable(lambda: (yield))
 
 
 @pytest.fixture

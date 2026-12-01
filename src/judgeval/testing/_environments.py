@@ -18,8 +18,9 @@ next version, and cases keep the version they name until you change them.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 from judgeval.testing._runner import CONFIG_DIR, RunnerError
 
@@ -28,6 +29,8 @@ if TYPE_CHECKING:
 
 ENVIRONMENTS_DIR = f"{CONFIG_DIR}/environments"
 DEFINITION_KEYS = ("tools", "seed")
+# The names Judgment accepts for a test environment.
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
 
 
 def _read(path: Path) -> Tuple[Optional[str], Dict[str, Any]]:
@@ -54,8 +57,12 @@ def _latest_versions(client: Judgeval) -> Dict[str, int]:
     return {environment["name"]: environment["version"] for environment in listing}
 
 
-def push(client: Judgeval, root: Path, names: List[str]) -> List[str]:
-    """Publish the environment files, or only those named. Returns a line for each."""
+def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
+    """Publish the environment files, or only those named.
+
+    Yields a line for each as it is published. Every file is read first, so a
+    file that cannot be published stops the push before anything is sent.
+    """
     folder = root / ENVIRONMENTS_DIR
     files = {path.stem: path for path in sorted(folder.glob("*.json"))}
     if missing := [name for name in names if name not in files]:
@@ -65,36 +72,52 @@ def push(client: Judgeval, root: Path, names: List[str]) -> List[str]:
             f"No environment files in {ENVIRONMENTS_DIR}/. "
             "Add <name>.json there, or run `judgeval test env pull`."
         )
+    chosen = list(dict.fromkeys(names or files))
+    if invalid := [name for name in chosen if not NAME.fullmatch(name)]:
+        raise RunnerError(
+            f"Not names a test environment can have: {', '.join(invalid)}. A name "
+            "starts with a lowercase letter or a digit, then lowercase letters, "
+            "digits, '-' and '_', 100 characters at most. Rename the files."
+        )
+    entries = {name: _read(files[name]) for name in chosen}
     latest = _latest_versions(client)
-    lines = []
-    for name in names or files:
-        description, definition = _read(files[name])
+    for name, (description, definition) in entries.items():
         version = latest.get(name)
         if version is None:
             created = client.test_environments.create(name, definition, description)
-            lines.append(f"{name}@{created['version']} created")
-        elif client.test_environments.get(name, version)["definition"] == definition:
-            lines.append(f"{name}@{version} unchanged")
-        else:
+            yield f"{name}@{created['version']} created"
+            continue
+        published = client.test_environments.get(name, version)
+        if published["definition"] != definition:
             added = client.test_environments.add_version(name, definition, description)
-            lines.append(
+            yield (
                 f"{name}@{added['version']} added; cases that name "
                 f"{name}@{version} stay on it until you change them"
             )
-    return lines
+        elif description is not None and description != published.get("description"):
+            yield (
+                f"{name}@{version} unchanged; its description differs and is "
+                "published with the next change to the definition"
+            )
+        else:
+            yield f"{name}@{version} unchanged"
 
 
-def pull(client: Judgeval, root: Path) -> List[str]:
-    """Write a file for the latest version of each environment. Never replaces a file."""
+def pull(client: Judgeval, root: Path) -> Iterator[str]:
+    """Write a file for the latest version of each environment, yielding a line for each.
+
+    Never replaces a file.
+    """
+    latest = _latest_versions(client)
+    if not latest:
+        yield "This project has no test environments."
+        return
     folder = root / ENVIRONMENTS_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for name, version in _latest_versions(client).items():
+    for name, version in latest.items():
         path = folder / f"{name}.json"
         if path.exists():
-            lines.append(
-                f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists"
-            )
+            yield f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists"
             continue
         environment = client.test_environments.get(name, version)
         description = environment.get("description")
@@ -105,5 +128,4 @@ def pull(client: Judgeval, root: Path) -> List[str]:
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        lines.append(f"{name}@{version} written to {ENVIRONMENTS_DIR}/{path.name}")
-    return lines
+        yield f"{name}@{version} written to {ENVIRONMENTS_DIR}/{path.name}"
