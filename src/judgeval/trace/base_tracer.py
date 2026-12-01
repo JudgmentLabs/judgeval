@@ -4,6 +4,7 @@ import contextvars
 import functools
 import inspect
 import json
+import warnings
 from opentelemetry import trace as trace_api
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -24,6 +25,7 @@ from typing import (
 from uuid import uuid4
 
 import orjson
+from typing_extensions import deprecated
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import (
     Span,
@@ -96,6 +98,13 @@ class LLMMetadata(TypedDict, total=False):
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
     total_cost_usd: float
+
+
+LINKED_TRACE_DEPRECATION = (
+    "Forked and linked traces (Tracer.observe(fork=True) and "
+    "Tracer.start_linked_trace) are deprecated and will be removed in judgeval "
+    "2.0. Keep delegated work as nested spans in the parent trace."
+)
 
 
 class BaseTracer(ABC):
@@ -509,6 +518,7 @@ class BaseTracer(ABC):
             yield
 
     @staticmethod
+    @deprecated(LINKED_TRACE_DEPRECATION)
     @contextmanager
     def start_linked_trace(
         name: str,
@@ -530,6 +540,10 @@ class BaseTracer(ABC):
 
         Yields:
             The active linked trace root ``Span``.
+
+        Deprecated:
+            Linked traces will be removed in judgeval 2.0. Keep delegated
+            work as nested spans in the parent trace.
         """
         with BaseTracer._start_linked_trace_context(
             name,
@@ -608,12 +622,8 @@ class BaseTracer(ABC):
     ) -> C | Callable[[C], C]:
         """Decorator that automatically traces a function call.
 
-        Wraps any sync or async function in a span. When ``fork=True`` and an
-        active parent span exists, eligible calls run in a fresh linked trace
-        while a parent-side invocation span remains on the current trace.
-        Generator and async-generator functions stay on the normal observation
-        path. Inputs and outputs are captured automatically. Works with or
-        without parentheses.
+        Wraps any sync or async function in a span. Inputs and outputs are
+        captured automatically. Works with or without parentheses.
 
         Args:
             func: The function to wrap (set implicitly when used as
@@ -627,7 +637,8 @@ class BaseTracer(ABC):
             record_output: Capture and store the return value.
             disable_generator_yield_span: Suppress per-yield child spans for
                 generator functions.
-            fork: If True, run the function in a new linked trace instead of
+            fork: Deprecated; will be removed in judgeval 2.0.
+                If True, run the function in a new linked trace instead of
                 the current trace when an active parent span is available.
                 Otherwise, observation falls back to the normal behavior.
 
@@ -649,14 +660,6 @@ class BaseTracer(ABC):
                 return await llm.generate(question, context)
             ```
 
-            Fork a call into a linked trace:
-
-            ```python
-            @Tracer.observe(span_type="agent", fork=True)
-            def delegate(task: str) -> str:
-                return run_subsystem(task)
-            ```
-
             Without parentheses (uses default settings):
 
             ```python
@@ -667,6 +670,10 @@ class BaseTracer(ABC):
         """
 
         def decorator(f: C) -> C:
+            if fork:
+                warnings.warn(
+                    LINKED_TRACE_DEPRECATION, DeprecationWarning, stacklevel=2
+                )
             proxy = BaseTracer._get_proxy_provider()
             name = span_name or f.__name__
             prefers_local_generator_observation = inspect.isgeneratorfunction(
