@@ -66,5 +66,6 @@ def tracer(collecting_exporter):
         )
     provider: TracerProvider = t._tracer_provider
     provider._active_span_processor._span_processors = ()  # type: ignore[attr-defined]
+    t.get_span_processor().shutdown()
     provider.add_span_processor(CollectingProcessor(collecting_exporter))
     return t
