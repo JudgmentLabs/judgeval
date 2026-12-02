@@ -28,12 +28,14 @@ _LIMITS = {
 }
 _REQUEST_TIMEOUT_SECONDS = 30
 # The upload check: type-check against the globals a judge gets, and fail
-# if `judge(example)` is missing or has the wrong shape.
+# if `judge(example)` is missing or has the wrong shape. `criteria` is a
+# Mapping: dict types are invariant, so a dict[str, str] constant would not
+# pass as dict[Any, str | None].
 _TYPE_CHECK_STUBS = (
-    "from typing import Any\n"
+    "from typing import Any, Mapping\n"
     "example: dict[str, Any]\n"
     "def jev(state: dict[str, Any], instructions: str, "
-    "criteria: dict[Any, str | None] | None = None) -> Any: ...\n"
+    "criteria: Mapping[Any, str | None] | None = None) -> Any: ...\n"
 )
 # `jev()` only returns its arguments, wrapped in this key; Judgment's eval
 # worker sends them to JEV. It runs after the judge's source, so the judge's

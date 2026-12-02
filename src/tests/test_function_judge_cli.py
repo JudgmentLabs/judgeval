@@ -88,9 +88,10 @@ def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
 ) -> None:
     judge = tmp_path / "refunded.py"
     judge.write_text(
+        "CRITERIA = {True: 'It was'}\n\n"
         "def judge(example):\n"
         "    return jev({'reply': example['reply']}, 'Was a refund issued?',\n"
-        "               criteria={True: 'It was'})\n"
+        "               criteria=CRITERIA)\n"
     )
     example = tmp_path / "example.json"
     example.write_text(json.dumps({"reply": "Refunded $20"}))
