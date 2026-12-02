@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import traceback
+import click
 import typer
 import re
 from contextlib import contextmanager
@@ -78,31 +79,89 @@ def _stdin_is_a_terminal() -> bool:
     return sys.stdin.isatty()
 
 
+def _choose(label: str, options: list[str]) -> int:
+    """Show the options numbered from 1 and ask for one; returns its index."""
+    for number, option in enumerate(options, 1):
+        typer.echo(f"  {number}. {option}")
+    chosen: int = typer.prompt(label, type=click.IntRange(1, len(options)))
+    return chosen - 1
+
+
+def _choose_project(api_key: str, organization_id: str) -> str:
+    """Ask which of the organization's projects this agent belongs to."""
+    with _exit_2_on_error():
+        client = JudgmentApiClient(JUDGMENT_API_URL, api_key, organization_id)
+        projects = client.list_projects()["projects"]
+    names = sorted(project["project_name"] for project in projects)
+    if not names:
+        raise typer.BadParameter(
+            "This organization has no projects. Create one in Judgment first."
+        )
+    return names[_choose("Project", names)]
+
+
+def _choose_baseline_suite(client) -> str:
+    """Ask which of the project's test suites is the baseline, or create one."""
+    from judgeval.testing._runner import _pages
+
+    with _exit_2_on_error():
+        names: list[str] = [
+            suite["name"] for suite in _pages(client.test_suites.list, "test_suites")
+        ]
+    chosen = _choose("Baseline test suite", [*names, "Create a new test suite"])
+    if chosen < len(names):
+        return names[chosen]
+    name: str = typer.prompt("Name for the new test suite", default="Baseline")
+    with _exit_2_on_error():
+        client.test_suites.create(name)
+    return name
+
+
 @test_app.command("init")
 def test_init(
-    project_name: str = typer.Option(..., "--project", "-p", help="Project name"),
+    project_name: Optional[str] = typer.Option(
+        None,
+        "--project",
+        "-p",
+        help="Project name; asked for on a terminal when not given",
+    ),
     suites: list[str] = typer.Option(
         [],
         "--suite",
         "-s",
         help="A test suite `judgeval test run` runs by default, by ID or name; repeat for each",
     ),
+    api_key: str = typer.Option(None, envvar="JUDGMENT_API_KEY"),
+    organization_id: str = typer.Option(None, envvar="JUDGMENT_ORG_ID"),
 ):
-    """Create .judgment/ in this folder: judgment.json and a run.py to fill in."""
+    """Create .judgment/ in this folder: judgment.json and a run.py to fill in.
+
+    On a terminal, asks for the project and the baseline test suite when they
+    are not given. Without a terminal it never asks.
+    """
+    from judgeval import Judgeval
     from judgeval.testing import _runner
 
-    if not suites and _stdin_is_a_terminal():
-        baseline = typer.prompt(
-            "Baseline test suite, by name or ID (leave empty to add it later)",
-            default="",
-            show_default=False,
-        ).strip()
-        suites = [baseline] if baseline else []
+    if not api_key or not organization_id:
+        raise typer.BadParameter(
+            "Set JUDGMENT_API_KEY and JUDGMENT_ORG_ID, in the environment or a .env file."
+        )
+    interactive = _stdin_is_a_terminal()
+    if not project_name and not interactive:
+        raise typer.BadParameter("Pass --project: there is no terminal to ask on.")
     try:
-        written = _runner.init(Path.cwd(), project_name, suites)
+        _runner.refuse_existing(Path.cwd())
     except FileExistsError as error:
         raise typer.BadParameter(str(error))
-    for path in written:
+
+    if not project_name:
+        project_name = _choose_project(api_key, organization_id)
+    if not suites and interactive:
+        client = Judgeval(
+            project_name=project_name, api_key=api_key, organization_id=organization_id
+        )
+        suites = [_choose_baseline_suite(client)]
+    for path in _runner.init(Path.cwd(), project_name, suites):
         typer.echo(f"Wrote {path.relative_to(Path.cwd())}")
     if not suites:
         typer.echo(

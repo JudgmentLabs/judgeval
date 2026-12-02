@@ -66,8 +66,17 @@ class RunnerError(Exception):
     """Something the person running the command can fix; shown without a traceback."""
 
 
+def refuse_existing(root: Path) -> None:
+    """Raise if ``init`` would replace a file, before anything is asked or created."""
+    folder = root / CONFIG_DIR
+    paths = [folder / "judgment.json", folder / "run.py"]
+    if existing := [str(path) for path in paths if path.exists()]:
+        raise FileExistsError(f"Already exists: {', '.join(existing)}")
+
+
 def init(root: Path, project: str, suites: List[str]) -> List[Path]:
     """Write the ``.judgment/`` folder's two files. Refuses to replace either."""
+    refuse_existing(root)
     folder = root / CONFIG_DIR
     files = {
         folder / "judgment.json": json.dumps(
@@ -76,8 +85,6 @@ def init(root: Path, project: str, suites: List[str]) -> List[Path]:
         + "\n",
         folder / "run.py": RUN_TEMPLATE,
     }
-    if existing := [str(path) for path in files if path.exists()]:
-        raise FileExistsError(f"Already exists: {', '.join(existing)}")
     folder.mkdir(exist_ok=True)
     for path, text in files.items():
         path.write_text(text, encoding="utf-8")

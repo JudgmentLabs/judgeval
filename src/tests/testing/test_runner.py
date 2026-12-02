@@ -230,47 +230,86 @@ def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
         _runner.init(tmp_path, "support-agent", [])
 
 
-def test_test_init_on_a_terminal_asks_for_the_baseline_suite_unless_given(
-    tmp_path, monkeypatch
+@pytest.fixture
+def credentials(monkeypatch):
+    monkeypatch.setenv("JUDGMENT_API_KEY", "key")
+    monkeypatch.setenv("JUDGMENT_ORG_ID", "org")
+
+
+def test_test_init_on_a_terminal_asks_for_the_project_and_baseline_suite_not_given(
+    tmp_path, monkeypatch, credentials
 ):
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("judgeval.cli._stdin_is_a_terminal", lambda: True)
+    projects = {"projects": [{"project_name": "support"}, {"project_name": "billing"}]}
+    client = MagicMock()
+    client.test_suites.list.return_value = {
+        "test_suites": [{"test_suite_id": "s1", "name": "Nightly"}],
+        "next_offset": None,
+    }
 
-    asked = CliRunner().invoke(
-        app, ["test", "init", "-p", "support-agent"], input="Baseline\n"
-    )
+    def init(folder: str, *args: str, answers: str = ""):
+        (tmp_path / folder).mkdir()
+        monkeypatch.chdir(tmp_path / folder)
+        with (
+            patch("judgeval.cli.JudgmentApiClient") as api,
+            patch("judgeval.Judgeval", return_value=client) as judgeval,
+        ):
+            api.return_value.list_projects.return_value = projects
+            result = CliRunner().invoke(app, ["test", "init", *args], input=answers)
+        assert result.exit_code == 0, result.output
+        return result.output, judgeval, _runner.load_config(tmp_path / folder)
 
-    assert asked.exit_code == 0
-    assert asked.output.count("Baseline test suite") == 1
-    assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
+    # Projects are listed by name; "2" is support, then "1" is the existing suite.
+    output, judgeval, config = init("picked", answers="2\n1\n")
+    assert "1. billing" in output and "2. Create a new test suite" in output
+    assert judgeval.call_args.kwargs["project_name"] == "support"
+    assert config == ("support", ["Nightly"])
+    client.test_suites.create.assert_not_called()
 
-    given_dir = tmp_path / "given"
-    given_dir.mkdir()
-    monkeypatch.chdir(given_dir)
-    given = CliRunner().invoke(
-        app, ["test", "init", "-p", "support-agent", "--suite", "Nightly"]
-    )
+    # "2" is "Create a new test suite"; an empty answer takes the default name.
+    _, _, config = init("created", "-p", "support", answers="2\n\n")
+    assert config == ("support", ["Baseline"])
+    client.test_suites.create.assert_called_once_with("Baseline")
 
-    assert given.exit_code == 0
-    assert "Baseline test suite" not in given.output
-    assert _runner.load_config(given_dir) == ("support-agent", ["Nightly"])
+    output, judgeval, config = init("given", "-p", "support", "--suite", "Nightly")
+    assert "Baseline test suite" not in output
+    judgeval.assert_not_called()
+    assert config == ("support", ["Nightly"])
 
 
-def test_test_init_off_a_terminal_does_not_ask_and_says_how_to_add_a_suite(
-    tmp_path, monkeypatch
+def test_test_init_off_a_terminal_never_asks_and_names_the_flag_it_needs(
+    tmp_path, monkeypatch, credentials
 ):
     monkeypatch.chdir(tmp_path)
+    cli = CliRunner()
 
-    result = CliRunner().invoke(app, ["test", "init", "-p", "support-agent"])
+    no_project = cli.invoke(app, ["test", "init"])
+    no_suite = cli.invoke(app, ["test", "init", "-p", "support-agent"])
 
-    assert result.exit_code == 0
-    assert "Baseline test suite" not in result.output
-    assert 'add its name or ID to "suites"' in result.output
+    assert no_project.exit_code == 2
+    assert "Pass --project" in no_project.output
+    assert no_suite.exit_code == 0
+    assert "Baseline test suite" not in no_suite.output
+    assert 'add its name or ID to "suites"' in no_suite.output
     assert _runner.load_config(tmp_path) == ("support-agent", [])
 
 
-def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(
+def test_test_init_without_credentials_names_the_variables_to_set(
     tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("JUDGMENT_API_KEY", raising=False)
+    monkeypatch.delenv("JUDGMENT_ORG_ID", raising=False)
+
+    result = CliRunner().invoke(app, ["test", "init", "-p", "support-agent"])
+
+    assert result.exit_code == 2
+    assert "Set JUDGMENT_API_KEY and JUDGMENT_ORG_ID" in result.output
+    assert not (tmp_path / ".judgment").exists()
+
+
+def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(
+    tmp_path, monkeypatch, credentials
 ):
     monkeypatch.chdir(tmp_path)
     cli = CliRunner()
