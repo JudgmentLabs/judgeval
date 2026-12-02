@@ -10,6 +10,10 @@ from judgeval.cli import app
 from judgeval.testing import _environments
 from judgeval.testing._runner import RunnerError
 
+SKIPPED = (
+    "skipped: .judgment/environments/baseline.json exists "
+    "(run `judgeval test env status` to compare)"
+)
 DOWN = {"tools": {"create_ticket": [{"return": {"error": "service unavailable"}}]}}
 
 
@@ -92,11 +96,11 @@ def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_
         {"name": "baseline", "version": 1}
     )
 
-    lines = list(_environments.pull(client, tmp_path))
+    lines = list(_environments.pull(client, tmp_path, []))
 
     assert lines == [
         "ticket-down@2 written to .judgment/environments/ticket-down.json",
-        "baseline@1 skipped: .judgment/environments/baseline.json exists",
+        f"baseline@1 {SKIPPED}",
     ]
     written = tmp_path / ".judgment" / "environments" / "ticket-down.json"
     assert json.loads(written.read_text()) == {
@@ -118,9 +122,7 @@ def test_pull_keeps_a_file_saved_while_its_version_was_being_fetched(tmp_path):
 
     client.test_environments.get.side_effect = save_then_fetch
 
-    assert list(_environments.pull(client, tmp_path)) == [
-        "baseline@1 skipped: .judgment/environments/baseline.json exists"
-    ]
+    assert list(_environments.pull(client, tmp_path, [])) == [f"baseline@1 {SKIPPED}"]
     saved = tmp_path / ".judgment" / "environments" / "baseline.json"
     assert json.loads(saved.read_text()) == {"seed": {"mine": True}}
 
@@ -162,7 +164,7 @@ def test_push_publishes_a_repeated_name_once_and_says_when_only_a_description_di
 
 
 def test_pull_says_so_when_the_project_has_no_environments(tmp_path):
-    assert list(_environments.pull(_client({}), tmp_path)) == [
+    assert list(_environments.pull(_client({}), tmp_path, [])) == [
         "This project has no test environments."
     ]
     assert not (tmp_path / ".judgment").exists()
@@ -177,3 +179,47 @@ def test_env_push_exits_2_with_a_message_outside_a_judgment_folder(
 
     assert result.exit_code == 2
     assert "Run `judgeval test init` here first." in result.output
+
+
+def test_status_says_how_each_file_stands_and_changes_nothing(tmp_path):
+    old, new = {"seed": {"orders": [1]}}, {"seed": {"orders": [2]}}
+    _write(tmp_path, "current", new)
+    _write(tmp_path, "behind", old)
+    _write(tmp_path, "edited", {"seed": {"mine": True}})
+    _write(tmp_path, "local", DOWN)
+    client = _client(
+        {"current": (2, new), "behind": (2, new), "edited": (2, new), "cloud": (1, {})}
+    )
+    client.test_environments.get.side_effect = lambda name, version: {
+        "definition": new if version == 2 else old
+    }
+    folder = tmp_path / ".judgment" / "environments"
+    before = {path.name: path.read_text() for path in folder.iterdir()}
+
+    assert list(_environments.status(client, tmp_path)) == [
+        "behind: same as @1; Judgment has @2",
+        "cloud: only in Judgment (@1); pull writes it",
+        "current: same as @2 (latest)",
+        "edited: differs from every version; push adds @3",
+        "local: only local; push creates @1",
+    ]
+    client.test_environments.create.assert_not_called()
+    client.test_environments.add_version.assert_not_called()
+    assert {path.name: path.read_text() for path in folder.iterdir()} == before
+
+
+def test_pull_with_force_replaces_only_the_named_file(tmp_path):
+    mine = {"seed": {"mine": True}}
+    _write(tmp_path, "baseline", mine)
+    _write(tmp_path, "edge", mine)
+    client = _client({"baseline": (2, DOWN), "edge": (1, DOWN)})
+
+    assert list(_environments.pull(client, tmp_path, ["baseline"], force=True)) == [
+        "baseline@2 written to .judgment/environments/baseline.json"
+    ]
+    folder = tmp_path / ".judgment" / "environments"
+    assert json.loads((folder / "baseline.json").read_text()) == {
+        "description": "About baseline.",
+        **DOWN,
+    }
+    assert json.loads((folder / "edge.json").read_text()) == mine

@@ -256,15 +256,39 @@ def test_env_push(
 
 
 @env_app.command("pull")
-def test_env_pull():
+def test_env_pull(
+    names: list[str] = typer.Argument(
+        None, help="Environments to write; every one the project has when none is named"
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Replace files that exist, losing their local changes"
+    ),
+):
     """Write a file in .judgment/environments/ for each of the project's test environments.
 
-    Writes the latest version of each, and never replaces a file.
+    Writes the latest version of each. Replaces a file only with --force.
     """
     from judgeval.testing import _environments
 
     with _exit_2_on_error():
-        for line in _environments.pull(_project_client(), Path.cwd()):
+        for line in _environments.pull(
+            _project_client(), Path.cwd(), names or [], force
+        ):
+            typer.echo(line)
+
+
+@env_app.command("status")
+def test_env_status():
+    """Compare the files in .judgment/environments/ with the project's test environments.
+
+    Says, for each, whether the file matches the latest version, matches an
+    earlier one, differs from every version, or exists on one side only.
+    Changes nothing.
+    """
+    from judgeval.testing import _environments
+
+    with _exit_2_on_error():
+        for line in _environments.status(_project_client(), Path.cwd()):
             typer.echo(line)
 
 

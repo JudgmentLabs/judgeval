@@ -13,6 +13,8 @@ The file name is the environment's name. The file holds the definition's
 writes one for each environment the project has. A published version never
 changes: pushing a definition that differs from the latest version adds the
 next version, and cases keep the version they name until you change them.
+``judgeval test env status`` compares the files with what is published,
+without changing either.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from judgeval.testing._runner import CONFIG_DIR, RunnerError
 
@@ -62,6 +64,25 @@ def _latest_versions(client: Judgeval) -> Dict[str, int]:
     return {environment["name"]: environment["version"] for environment in listing}
 
 
+def _published_as(
+    client: Judgeval, name: str, version: int, definition: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The published version, if its definition is `definition`."""
+    published: Dict[str, Any] = client.test_environments.get(name, version)
+    if _canonical(published["definition"]) == _canonical(definition):
+        return published
+    return None
+
+
+def _refuse_invalid_names(names: Iterable[str]) -> None:
+    if invalid := [name for name in names if not NAME.fullmatch(name)]:
+        raise RunnerError(
+            f"Not names a test environment can have: {', '.join(invalid)}. A name "
+            "starts with a lowercase letter or a digit, then lowercase letters, "
+            "digits, '-' and '_', 100 characters at most. Rename the files."
+        )
+
+
 def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
     """Publish the environment files, or only those named.
 
@@ -78,12 +99,7 @@ def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
             "Add <name>.json there, or run `judgeval test env pull`."
         )
     chosen = list(dict.fromkeys(names or files))
-    if invalid := [name for name in chosen if not NAME.fullmatch(name)]:
-        raise RunnerError(
-            f"Not names a test environment can have: {', '.join(invalid)}. A name "
-            "starts with a lowercase letter or a digit, then lowercase letters, "
-            "digits, '-' and '_', 100 characters at most. Rename the files."
-        )
+    _refuse_invalid_names(chosen)
     entries = {name: _read(files[name]) for name in chosen}
     latest = _latest_versions(client)
     for name, (description, definition) in entries.items():
@@ -92,8 +108,8 @@ def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
             created = client.test_environments.create(name, definition, description)
             yield f"{name}@{created['version']} created"
             continue
-        published = client.test_environments.get(name, version)
-        if _canonical(published["definition"]) != _canonical(definition):
+        published = _published_as(client, name, version, definition)
+        if published is None:
             added = client.test_environments.add_version(name, definition, description)
             yield (
                 f"{name}@{added['version']} added; cases that name "
@@ -108,21 +124,78 @@ def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
             yield f"{name}@{version} unchanged"
 
 
-def pull(client: Judgeval, root: Path) -> Iterator[str]:
-    """Write a file for the latest version of each environment, yielding a line for each.
+def status(client: Judgeval, root: Path) -> Iterator[str]:
+    """Compare each environment file with what is published, yielding a line for each.
 
-    Never replaces a file.
+    Reads only: nothing is published and no file is written. A file that
+    differs from the latest version is compared with the earlier ones, so a
+    file that is behind reads differently from one with changes to push.
+    """
+    files = {
+        path.stem: path for path in sorted((root / ENVIRONMENTS_DIR).glob("*.json"))
+    }
+    _refuse_invalid_names(files)
+    entries = {name: _read(path) for name, path in files.items()}
+    latest = _latest_versions(client)
+    if not entries and not latest:
+        yield (
+            f"No environment files in {ENVIRONMENTS_DIR}/, and this project has "
+            "no test environments."
+        )
+    for name in sorted({*entries, *latest}):
+        version = latest.get(name)
+        if version is None:
+            yield f"{name}: only local; push creates @1"
+        elif name not in entries:
+            yield f"{name}: only in Judgment (@{version}); pull writes it"
+        else:
+            yield f"{name}: {_compared(client, name, version, entries[name][1])}"
+
+
+def _compared(
+    client: Judgeval, name: str, latest: int, definition: Dict[str, Any]
+) -> str:
+    """How a file's definition stands against the published versions, newest first."""
+    same = next(
+        (
+            version
+            for version in range(latest, 0, -1)
+            if _published_as(client, name, version, definition)
+        ),
+        None,
+    )
+    if same is None:
+        return f"differs from every version; push adds @{latest + 1}"
+    if same == latest:
+        return f"same as @{latest} (latest)"
+    return f"same as @{same}; Judgment has @{latest}"
+
+
+def pull(
+    client: Judgeval, root: Path, names: List[str], force: bool = False
+) -> Iterator[str]:
+    """Write a file for the latest version of each environment, or only those named.
+
+    Yields a line for each. Replaces a file only with `force`.
     """
     latest = _latest_versions(client)
+    if missing := [name for name in names if name not in latest]:
+        raise RunnerError(
+            f"This project has no test environment named: {', '.join(missing)}."
+        )
     if not latest:
         yield "This project has no test environments."
         return
     folder = root / ENVIRONMENTS_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    for name, version in latest.items():
+    for name in dict.fromkeys(names or latest):
+        version = latest[name]
         path = folder / f"{name}.json"
-        skipped = f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists"
-        if path.exists():
+        skipped = (
+            f"{name}@{version} skipped: {ENVIRONMENTS_DIR}/{path.name} exists "
+            "(run `judgeval test env status` to compare)"
+        )
+        if path.exists() and not force:
             yield skipped
             continue
         environment = client.test_environments.get(name, version)
@@ -133,7 +206,7 @@ def pull(client: Judgeval, root: Path) -> Iterator[str]:
         }
         try:
             # "x" refuses a file created while the version was being fetched.
-            with path.open("x", encoding="utf-8") as file:
+            with path.open("w" if force else "x", encoding="utf-8") as file:
                 file.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         except FileExistsError:
             yield skipped
