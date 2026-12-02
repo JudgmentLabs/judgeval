@@ -10,7 +10,6 @@ from anthropic import Anthropic, AsyncAnthropic
 from google import genai
 
 from judgeval import Tracer
-from judgeval.exceptions import JudgmentAPIError
 from judgeval.trace.base_tracer import BaseTracer
 from judgeval.instrumentation import wrap
 from e2etests.utils import (
@@ -176,17 +175,9 @@ async def anthropic_async_streaming_llm_call():
 
 
 def retrieve_trace_helper(trace_id, expected_span_amount):
-    val = []
     query_count = 0
     while query_count < QUERY_RETRY:
-        try:
-            val = retrieve_trace(project_name, trace_id)
-        except JudgmentAPIError as e:
-            if e.status_code != 429:
-                raise
-            query_count += 1
-            time.sleep(e.retry_after_seconds or 5)
-            continue
+        val = retrieve_trace(project_name, trace_id)
         if len(val) == expected_span_amount:
             break
         query_count += 1
