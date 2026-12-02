@@ -223,8 +223,50 @@ def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
     assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
     # Returns what the agent returns, so an async agent's coroutine gets awaited.
     assert _runner.load_run(tmp_path)({"input": "hi"}, None) == "hi"
+    template = (tmp_path / ".judgment" / "run.py").read_text()
+    assert 'environment["seed"]' in template
+    assert "current_environment()" in template
     with pytest.raises(FileExistsError):
         _runner.init(tmp_path, "support-agent", [])
+
+
+def test_test_init_on_a_terminal_asks_for_the_baseline_suite_unless_given(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("judgeval.cli._stdin_is_a_terminal", lambda: True)
+
+    asked = CliRunner().invoke(
+        app, ["test", "init", "-p", "support-agent"], input="Baseline\n"
+    )
+
+    assert asked.exit_code == 0
+    assert asked.output.count("Baseline test suite") == 1
+    assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
+
+    given_dir = tmp_path / "given"
+    given_dir.mkdir()
+    monkeypatch.chdir(given_dir)
+    given = CliRunner().invoke(
+        app, ["test", "init", "-p", "support-agent", "--suite", "Nightly"]
+    )
+
+    assert given.exit_code == 0
+    assert "Baseline test suite" not in given.output
+    assert _runner.load_config(given_dir) == ("support-agent", ["Nightly"])
+
+
+def test_test_init_off_a_terminal_does_not_ask_and_says_how_to_add_a_suite(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(app, ["test", "init", "-p", "support-agent"])
+
+    assert result.exit_code == 0
+    assert "Baseline test suite" not in result.output
+    assert 'add its name or ID to "suites"' in result.output
+    assert _runner.load_config(tmp_path) == ("support-agent", [])
 
 
 def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(

@@ -73,6 +73,11 @@ test_app.add_typer(
 )
 
 
+def _stdin_is_a_terminal() -> bool:
+    """False for a coding agent or CI, which must never be left waiting on a prompt."""
+    return sys.stdin.isatty()
+
+
 @test_app.command("init")
 def test_init(
     project_name: str = typer.Option(..., "--project", "-p", help="Project name"),
@@ -86,12 +91,24 @@ def test_init(
     """Create .judgment/ in this folder: judgment.json and a run.py to fill in."""
     from judgeval.testing import _runner
 
+    if not suites and _stdin_is_a_terminal():
+        baseline = typer.prompt(
+            "Baseline test suite, by name or ID (leave empty to add it later)",
+            default="",
+            show_default=False,
+        ).strip()
+        suites = [baseline] if baseline else []
     try:
         written = _runner.init(Path.cwd(), project_name, suites)
     except FileExistsError as error:
         raise typer.BadParameter(str(error))
     for path in written:
         typer.echo(f"Wrote {path.relative_to(Path.cwd())}")
+    if not suites:
+        typer.echo(
+            'No test suite set: add its name or ID to "suites" in '
+            ".judgment/judgment.json, or pass --suite to `judgeval test run`."
+        )
 
 
 @test_app.command("run")
