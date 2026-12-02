@@ -46,9 +46,10 @@ def run(case, environment):
     `case["case_id"]` identifies it.
 
     `environment` is the definition of the test environment the case names in
-    its `metadata.environment`, as `{"seed": ..., "tools": ...}` with either key optional, or
-    None when it names none. `judgeval.testing.current_environment()` returns this same
-    dict anywhere inside this call: that is how tool functions marked
+    its `metadata.environment`, as `{"seed": ..., "tools": ...}` with either
+    key optional, or None when it names none.
+    `judgeval.testing.current_environment()` returns this same dict anywhere
+    inside this call: that is how tool functions marked
     @judgeval.testing.mockable find their canned results under "tools".
 
     Cases run several at a time, each in its own thread, so keep per-case
