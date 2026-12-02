@@ -1798,6 +1798,7 @@ name = "judgeval"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "click" },
     { name = "dotenv" },
     { name = "httpx" },
     { name = "opentelemetry-exporter-otlp" },
@@ -1847,6 +1848,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.40.11" },
+    { name = "click", specifier = ">=8.1" },
     { name = "dotenv", specifier = ">=0.9.9" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "opentelemetry-exporter-otlp", specifier = ">=1.36.0" },
