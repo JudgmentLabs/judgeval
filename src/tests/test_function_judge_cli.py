@@ -105,7 +105,7 @@ def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
             "jev_request": {
                 "state": {"reply": "Refunded $20"},
                 "instructions": "Was a refund issued?",
-                "criteria": {"true": "It was"},
+                "criteria": {"true": "It was", "false": None},
             }
         },
     ), result.output

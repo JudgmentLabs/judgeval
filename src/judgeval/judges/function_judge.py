@@ -201,13 +201,15 @@ def _is_json(value: Any) -> bool:
 def _check_jev_request(
     args: Dict[str, Any], output: OutputType, labels: List[str]
 ) -> Dict[str, Any]:
-    """Checks what a judge passed `jev()`, as the code-judge runner does."""
+    """Checks what a judge passed `jev()`, as the code-judge runner does.
+
+    JEV may always choose any of the judge's outputs: given criteria only
+    describe some of them.
+    """
     if output == "numeric":
         raise JudgeFailed("jev() needs a binary or categorical judge")
     choices = ["true", "false"] if output == "binary" else labels
-    criteria = args["criteria"]
-    if criteria is None:
-        criteria = {choice: None for choice in choices}
+    criteria = args["criteria"] or {}
     if not isinstance(args["state"], dict):
         raise JudgeFailed(
             "Judge called jev() with invalid arguments: state must be a dict"
@@ -216,14 +218,17 @@ def _check_jev_request(
         raise JudgeFailed(
             "Judge called jev() with invalid arguments: instructions must be a non-empty string"
         )
-    if not isinstance(criteria, dict) or not criteria:
+    if not isinstance(criteria, dict):
         raise JudgeFailed(
-            "Judge called jev() with invalid arguments: criteria must be a non-empty dict"
+            "Judge called jev() with invalid arguments: criteria must be a dict"
         )
     # Python's True and False reach the runner as "true" and "false".
     criteria = {
-        (str(key).lower() if isinstance(key, bool) else key): description
-        for key, description in criteria.items()
+        **{choice: None for choice in choices},
+        **{
+            (str(key).lower() if isinstance(key, bool) else key): description
+            for key, description in criteria.items()
+        },
     }
     unknown = next((key for key in criteria if key not in choices), None)
     if unknown is not None:
