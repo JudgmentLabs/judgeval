@@ -28,7 +28,11 @@ if TYPE_CHECKING:
 
 CONFIG_DIR = ".judgment"
 
-RUN_TEMPLATE = '''"""How Judgment's test suites run this agent. `judgeval test run` calls run() once per case."""
+RUN_TEMPLATE = '''"""How Judgment's test suites run this agent.
+
+`judgeval test run` calls run() below once per test case, and Judgment grades
+the trace each call produces.
+"""
 
 # Your agent's entry point, already traced with judgeval. Import it from the
 # agent's root folder: files next to this one are not importable.
@@ -38,14 +42,22 @@ from my_agent import run_agent
 def run(case, environment):
     """Run the agent on one case. May be async.
 
-    `case["input"]` is what the case sends the agent. `environment` is the
-    definition of the test environment the case names, or None: load its
-    `seed` here. Tool functions marked @judgeval.testing.mockable answer from
-    its canned results on their own.
+    `case` is the test case: `case["input"]` is what it sends the agent and
+    `case["case_id"]` identifies it.
+
+    `environment` is the definition of the test environment the case names in
+    its `metadata.environment`, as `{"seed": ..., "tools": ...}` with either
+    key optional, or None when it names none.
+    `judgeval.testing.current_environment()` returns this same dict anywhere
+    inside this call: that is how tool functions marked
+    @judgeval.testing.mockable find their canned results under "tools".
 
     Cases run several at a time, each in its own thread, so keep per-case
     state out of module globals, or pass --concurrency 1.
     """
+    # Put the data this case expects in place before the agent runs, e.g.:
+    # if environment and "seed" in environment:
+    #     my_database.load(environment["seed"])
     return run_agent(case["input"])
 '''
 
@@ -54,8 +66,17 @@ class RunnerError(Exception):
     """Something the person running the command can fix; shown without a traceback."""
 
 
+def refuse_existing(root: Path) -> None:
+    """Raise if ``init`` would replace a file, before anything is asked or created."""
+    folder = root / CONFIG_DIR
+    paths = [folder / "judgment.json", folder / "run.py"]
+    if existing := [str(path) for path in paths if path.exists()]:
+        raise FileExistsError(f"Already exists: {', '.join(existing)}")
+
+
 def init(root: Path, project: str, suites: List[str]) -> List[Path]:
     """Write the ``.judgment/`` folder's two files. Refuses to replace either."""
+    refuse_existing(root)
     folder = root / CONFIG_DIR
     files = {
         folder / "judgment.json": json.dumps(
@@ -64,8 +85,6 @@ def init(root: Path, project: str, suites: List[str]) -> List[Path]:
         + "\n",
         folder / "run.py": RUN_TEMPLATE,
     }
-    if existing := [str(path) for path in files if path.exists()]:
-        raise FileExistsError(f"Already exists: {', '.join(existing)}")
     folder.mkdir(exist_ok=True)
     for path, text in files.items():
         path.write_text(text, encoding="utf-8")
