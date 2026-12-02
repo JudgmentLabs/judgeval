@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from unittest.mock import MagicMock, patch
 
@@ -74,13 +75,22 @@ def test_run_gives_each_case_its_own_copy_of_its_environment_and_returns_the_res
         {"results": results},
     )
     seen = {}
+    progress = []
 
     finished = runs.run(
         "t1",
         lambda case, environment: seen.update({case["case_id"]: environment}),
         candidate="sonnet",
+        on_progress=lambda *step: progress.append(step),
     )
 
+    assert progress == [
+        ("ran", 0, 2),
+        ("ran", 1, 2),
+        ("ran", 2, 2),
+        ("scored", 1, 2),
+        ("scored", 2, 2),
+    ]
     assert seen == {"c1": definition, "c2": None}
     assert seen["c1"] is not definition
     assert finished == {"run_id": "r1", "summary": SCORED, "results": results}
@@ -223,12 +233,93 @@ def test_init_writes_a_folder_that_load_run_can_read_and_refuses_to_replace_it(
     assert _runner.load_config(tmp_path) == ("support-agent", ["Baseline"])
     # Returns what the agent returns, so an async agent's coroutine gets awaited.
     assert _runner.load_run(tmp_path)({"input": "hi"}, None) == "hi"
+    template = (tmp_path / ".judgment" / "run.py").read_text()
+    assert 'environment["seed"]' in template
+    assert "current_environment()" in template
     with pytest.raises(FileExistsError):
         _runner.init(tmp_path, "support-agent", [])
 
 
-def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(
+@pytest.fixture
+def credentials(monkeypatch):
+    monkeypatch.setenv("JUDGMENT_API_KEY", "key")
+    monkeypatch.setenv("JUDGMENT_ORG_ID", "org")
+
+
+def test_test_init_on_a_terminal_asks_for_the_project_and_baseline_suite_not_given(
+    tmp_path, monkeypatch, credentials
+):
+    monkeypatch.setattr("judgeval.cli._stdin_is_a_terminal", lambda: True)
+    projects = {"projects": [{"project_name": "support"}, {"project_name": "billing"}]}
+    client = MagicMock()
+    client.test_suites.list.return_value = {
+        "test_suites": [{"test_suite_id": "s1", "name": "Nightly"}],
+        "next_offset": None,
+    }
+
+    def init(folder: str, *args: str, answers: str = ""):
+        (tmp_path / folder).mkdir()
+        monkeypatch.chdir(tmp_path / folder)
+        with (
+            patch("judgeval.cli.JudgmentApiClient") as api,
+            patch("judgeval.Judgeval", return_value=client) as judgeval,
+        ):
+            api.return_value.list_projects.return_value = projects
+            result = CliRunner().invoke(app, ["test", "init", *args], input=answers)
+        assert result.exit_code == 0, result.output
+        return result.output, judgeval, _runner.load_config(tmp_path / folder)
+
+    # Projects are listed by name; "2" is support, then "1" is the existing suite.
+    output, judgeval, config = init("picked", answers="2\n1\n")
+    assert "1. billing" in output and "2. Create a new test suite" in output
+    assert judgeval.call_args.kwargs["project_name"] == "support"
+    assert config == ("support", ["Nightly"])
+    client.test_suites.create.assert_not_called()
+
+    # "2" is "Create a new test suite"; an empty answer takes the default name.
+    _, _, config = init("created", "-p", "support", answers="2\n\n")
+    assert config == ("support", ["Baseline"])
+    client.test_suites.create.assert_called_once_with("Baseline")
+
+    output, judgeval, config = init("given", "-p", "support", "--suite", "Nightly")
+    assert "Baseline test suite" not in output
+    judgeval.assert_not_called()
+    assert config == ("support", ["Nightly"])
+
+
+def test_test_init_off_a_terminal_never_asks_and_names_the_flag_it_needs(
+    tmp_path, monkeypatch, credentials
+):
+    monkeypatch.chdir(tmp_path)
+    cli = CliRunner()
+
+    no_project = cli.invoke(app, ["test", "init"])
+    no_suite = cli.invoke(app, ["test", "init", "-p", "support-agent"])
+
+    assert no_project.exit_code == 2
+    assert "Pass --project" in no_project.output
+    assert no_suite.exit_code == 0
+    assert "Baseline test suite" not in no_suite.output
+    assert 'add its name or ID to "suites"' in no_suite.output
+    assert _runner.load_config(tmp_path) == ("support-agent", [])
+
+
+def test_test_init_without_credentials_names_the_variables_to_set(
     tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("JUDGMENT_API_KEY", raising=False)
+    monkeypatch.delenv("JUDGMENT_ORG_ID", raising=False)
+
+    result = CliRunner().invoke(app, ["test", "init", "-p", "support-agent"])
+
+    assert result.exit_code == 2
+    assert "Set JUDGMENT_API_KEY and JUDGMENT_ORG_ID" in result.output
+    assert not (tmp_path / ".judgment").exists()
+
+
+def test_test_run_exits_2_with_a_message_when_there_is_nothing_it_can_run(
+    tmp_path, monkeypatch, credentials
 ):
     monkeypatch.chdir(tmp_path)
     cli = CliRunner()
@@ -288,35 +379,75 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     }
     retry = {"run_id": "r2", "results": [_result("c2", True)]}
 
-    text, failures = _runner.run_suite(
+    first["results"][1]["checks"][0]["reason"] = "The agent never called issue_refund."
+    url = "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs"
+
+    markdown, text, failures = _runner.run_suite(
         _client([first]), "t1", "Refund capability", lambda c, e: None, False
     )
 
     assert failures == 1
-    assert text == (
-        "### Refund capability: 1/3 passed ([run](https://app.judgmentlabs.ai"
-        "/org/o1/project/p1/offline-tests/t1/runs/r1))\n"
+    assert markdown == (
+        f"### Refund capability: 1/3 passed ([run]({url}/r1))\n"
         "- **Legacy order, unused backpack**\n"
-        "  - Refund issued: expected eq `Issued`, got `Not attempted`"
+        "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
+        "    - The agent never called issue_refund."
+    )
+    assert text == (
+        "Refund capability: 1 passed, 1 failed, 1 with no checks, 3 total\n"
+        "  FAILED Legacy order, unused backpack\n"
+        "    Refund issued: expected eq Issued, got Not attempted\n"
+        "      The agent never called issue_refund.\n"
+        f"  Run: {url}/r1"
     )
 
     client = _client([first, retry])
-    text, failures = _runner.run_suite(
+    markdown, text, failures = _runner.run_suite(
         client, "t1", "Refund capability", lambda c, e: None, True, candidate="x"
     )
 
     assert failures == 0
-    assert "2/3 passed" in text and "retry of failed cases" in text
-    assert client.test_runs.run.call_args.kwargs == {
+    assert "2/3 passed" in markdown and "retry of failed cases" in markdown
+    assert text == (
+        "Refund capability: 2 passed, 0 failed, 1 with no checks, 3 total\n"
+        f"  Run: {url}/r1\n"
+        f"  Retry of failed cases: {url}/r2"
+    )
+    kwargs = client.test_runs.run.call_args.kwargs
+    assert callable(kwargs.pop("on_progress"))
+    assert kwargs == {
         "candidate": "x",
         "case_filter": {"kind": "case_ids", "case_ids": ["c2"]},
     }
 
 
+def test_progress_is_a_line_per_change_in_a_log_and_one_rewritten_line_on_a_terminal():
+    def shown(is_terminal: bool) -> str:
+        stream = io.StringIO()
+        stream.isatty = lambda: is_terminal
+        with _runner.progress("Baseline", stream) as show:
+            show("ran", 0, 2)
+            show("ran", 2, 2)
+            show("scored", 0, 2)
+            show("scored", 0, 2)
+            show("scored", 2, 2)
+        return stream.getvalue()
+
+    assert shown(False) == (
+        "Baseline: 0/2 cases ran\n"
+        "Baseline: 2/2 cases ran\n"
+        "Baseline: 0/2 cases scored\n"
+        "Baseline: 2/2 cases scored\n"
+    )
+    assert shown(True).startswith("\r\x1b[KBaseline: 0/2 cases ran\r\x1b[K")
+    assert shown(True).endswith("Baseline: 2/2 cases scored\r\x1b[K")
+    assert "\n" not in shown(True)
+
+
 def test_run_suite_does_not_retry_when_the_only_unpassed_case_has_no_checks():
     client = _client([{"run_id": "r1", "results": [_result("c3", None)]}])
 
-    text, failures = _runner.run_suite(
+    _, _, failures = _runner.run_suite(
         client, "t1", "Refund capability", lambda c, e: None, True
     )
 
