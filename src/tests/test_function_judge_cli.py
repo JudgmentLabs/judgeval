@@ -83,6 +83,56 @@ def test_a_conversation_judge_reads_the_conversation_it_is_given(
     ), result.output
 
 
+def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
+    tmp_path: Path,
+) -> None:
+    judge = tmp_path / "refunded.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    return jev({'reply': example['reply']}, 'Was a refund issued?',\n"
+        "               criteria={True: 'It was'})\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"reply": "Refunded $20"}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert (result.exit_code, json.loads(result.output)) == (
+        0,
+        {
+            "jev_request": {
+                "state": {"reply": "Refunded $20"},
+                "instructions": "Was a refund issued?",
+                "criteria": {"true": "It was", "false": None},
+            }
+        },
+    ), result.output
+
+
+@pytest.mark.parametrize(
+    "state", ["{'tools': {'search'}}", "{'id': 2**60}", "{'score': float('nan')}"]
+)
+def test_a_jev_state_that_is_not_json_fails_the_judge(
+    tmp_path: Path, state: str
+) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(f"def judge(example):\n    return jev({state}, 'Ok?')\n")
+    example = tmp_path / "example.json"
+    example.write_text("{}")
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert (result.exit_code, result.output.strip()) == (
+        1,
+        "jev() state may hold only dicts, lists, strings, bools, None, "
+        "finite floats and ints up to 2**53",
+    )
+
+
 def test_the_local_test_rejects_code_monty_cannot_run(tmp_path: Path) -> None:
     judge = tmp_path / "judge.py"
     judge.write_text(
