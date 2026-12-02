@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from unittest.mock import MagicMock, patch
 
@@ -74,13 +75,22 @@ def test_run_gives_each_case_its_own_copy_of_its_environment_and_returns_the_res
         {"results": results},
     )
     seen = {}
+    progress = []
 
     finished = runs.run(
         "t1",
         lambda case, environment: seen.update({case["case_id"]: environment}),
         candidate="sonnet",
+        on_progress=lambda *step: progress.append(step),
     )
 
+    assert progress == [
+        ("ran", 0, 2),
+        ("ran", 1, 2),
+        ("ran", 2, 2),
+        ("scored", 1, 2),
+        ("scored", 2, 2),
+    ]
     assert seen == {"c1": definition, "c2": None}
     assert seen["c1"] is not definition
     assert finished == {"run_id": "r1", "summary": SCORED, "results": results}
@@ -288,35 +298,75 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     }
     retry = {"run_id": "r2", "results": [_result("c2", True)]}
 
-    text, failures = _runner.run_suite(
+    first["results"][1]["checks"][0]["reason"] = "The agent never called issue_refund."
+    url = "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs"
+
+    markdown, text, failures = _runner.run_suite(
         _client([first]), "t1", "Refund capability", lambda c, e: None, False
     )
 
     assert failures == 1
-    assert text == (
-        "### Refund capability: 1/3 passed ([run](https://app.judgmentlabs.ai"
-        "/org/o1/project/p1/offline-tests/t1/runs/r1))\n"
+    assert markdown == (
+        f"### Refund capability: 1/3 passed ([run]({url}/r1))\n"
         "- **Legacy order, unused backpack**\n"
-        "  - Refund issued: expected eq `Issued`, got `Not attempted`"
+        "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
+        "    - The agent never called issue_refund."
+    )
+    assert text == (
+        "Refund capability: 1 passed, 1 failed, 1 with no checks, 3 total\n"
+        "  FAILED Legacy order, unused backpack\n"
+        "    Refund issued: expected eq Issued, got Not attempted\n"
+        "      The agent never called issue_refund.\n"
+        f"  Run: {url}/r1"
     )
 
     client = _client([first, retry])
-    text, failures = _runner.run_suite(
+    markdown, text, failures = _runner.run_suite(
         client, "t1", "Refund capability", lambda c, e: None, True, candidate="x"
     )
 
     assert failures == 0
-    assert "2/3 passed" in text and "retry of failed cases" in text
-    assert client.test_runs.run.call_args.kwargs == {
+    assert "2/3 passed" in markdown and "retry of failed cases" in markdown
+    assert text == (
+        "Refund capability: 2 passed, 0 failed, 1 with no checks, 3 total\n"
+        f"  Run: {url}/r1\n"
+        f"  Retry of failed cases: {url}/r2"
+    )
+    kwargs = client.test_runs.run.call_args.kwargs
+    assert callable(kwargs.pop("on_progress"))
+    assert kwargs == {
         "candidate": "x",
         "case_filter": {"kind": "case_ids", "case_ids": ["c2"]},
     }
 
 
+def test_progress_is_a_line_per_change_in_a_log_and_one_rewritten_line_on_a_terminal():
+    def shown(is_terminal: bool) -> str:
+        stream = io.StringIO()
+        stream.isatty = lambda: is_terminal
+        with _runner.progress("Baseline", stream) as show:
+            show("ran", 0, 2)
+            show("ran", 2, 2)
+            show("scored", 0, 2)
+            show("scored", 0, 2)
+            show("scored", 2, 2)
+        return stream.getvalue()
+
+    assert shown(False) == (
+        "Baseline: 0/2 cases ran\n"
+        "Baseline: 2/2 cases ran\n"
+        "Baseline: 0/2 cases scored\n"
+        "Baseline: 2/2 cases scored\n"
+    )
+    assert shown(True).startswith("\r\x1b[KBaseline: 0/2 cases ran\r\x1b[K")
+    assert shown(True).endswith("Baseline: 2/2 cases scored\r\x1b[K")
+    assert "\n" not in shown(True)
+
+
 def test_run_suite_does_not_retry_when_the_only_unpassed_case_has_no_checks():
     client = _client([{"run_id": "r1", "results": [_result("c3", None)]}])
 
-    text, failures = _runner.run_suite(
+    _, _, failures = _runner.run_suite(
         client, "t1", "Refund capability", lambda c, e: None, True
     )
 
