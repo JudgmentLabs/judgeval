@@ -183,6 +183,7 @@ class BaseTracer(ABC):
     @staticmethod
     def _normalize_scoped_context_attributes(
         *,
+        conversation_id: Optional[str] = None,
         session_id: Optional[str] = None,
         customer_id: Optional[str] = None,
         customer_user_id: Optional[str] = None,
@@ -204,6 +205,7 @@ class BaseTracer(ABC):
         if attributes is not None:
             for key, value in attributes.items():
                 add(key, value)
+        add(AttributeKeys.GEN_AI_CONVERSATION_ID.value, conversation_id)
         add(AttributeKeys.JUDGMENT_SESSION_ID.value, session_id)
         add(AttributeKeys.JUDGMENT_CUSTOMER_ID.value, customer_id)
         add(AttributeKeys.JUDGMENT_CUSTOMER_USER_ID.value, customer_user_id)
@@ -453,6 +455,7 @@ class BaseTracer(ABC):
     @contextmanager
     def scoped_context(
         *,
+        conversation_id: Optional[str] = None,
         session_id: Optional[str] = None,
         customer_id: Optional[str] = None,
         customer_user_id: Optional[str] = None,
@@ -465,6 +468,7 @@ class BaseTracer(ABC):
         """
         proxy = BaseTracer._get_proxy_provider()
         scoped_attributes = BaseTracer._normalize_scoped_context_attributes(
+            conversation_id=conversation_id,
             session_id=session_id,
             customer_id=customer_id,
             customer_user_id=customer_user_id,
@@ -1145,7 +1149,8 @@ class BaseTracer(ABC):
         ``judgment.conversation.observation`` attribute, which the
         Conversation view reads. Use it for model calls no integration
         records. ``conversation_id``, ``customer_id``, ``user_id``, and
-        ``usage`` default to the span's session, customer, customer user, and
+        ``usage`` default to the span's conversation ID (see
+        ``set_conversation_id``), customer, customer user, and
         ``judgment.usage.*`` attributes. One span holds one observation;
         calling this again replaces it.
 
@@ -1241,14 +1246,40 @@ class BaseTracer(ABC):
         )
 
     @staticmethod
-    def set_session_id(session_id: str) -> None:
-        """Associate the current trace with a conversation session.
+    def set_conversation_id(conversation_id: str) -> None:
+        """Associate the model calls in the current span with a conversation.
 
-        Groups multiple requests into a session in the Judgment dashboard.
-        Propagates to all child spans. Call this early in your request handler.
+        Sets ``gen_ai.conversation.id`` on the current span and propagates it
+        to all child spans. Judgment groups model calls into a conversation
+        by this ID. Use one ID per message history: reuse it for every call
+        that continues the same history, and give a sub-agent that starts
+        from a fresh history its own ID by calling this again in its span.
 
         Args:
-            session_id: Your session or conversation identifier.
+            conversation_id: Your conversation or thread identifier.
+
+        Examples:
+            ```python
+            @Tracer.observe(span_type="agent")
+            def handle_message(thread_id: str, message: str):
+                Tracer.set_conversation_id(thread_id)
+                return chatbot.respond(message)
+            ```
+        """
+        BaseTracer._set_propagating_baggage_key(
+            AttributeKeys.GEN_AI_CONVERSATION_ID.value, conversation_id
+        )
+
+    @staticmethod
+    def set_session_id(session_id: str) -> None:
+        """Associate the current trace with a session.
+
+        Groups multiple traces into a session in the Judgment dashboard.
+        Propagates to all child spans. Call this early in your request handler.
+        To group model calls into a conversation, use ``set_conversation_id``.
+
+        Args:
+            session_id: Your session identifier.
 
         Examples:
             ```python

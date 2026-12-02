@@ -139,6 +139,18 @@ class TestContextPropagation:
         span = next(s for s in collecting_exporter.spans if s.name == "sess")
         assert span.attributes[AttributeKeys.JUDGMENT_SESSION_ID] == "sess-abc"
 
+    def test_set_conversation_id_propagates_to_child(self, tracer, collecting_exporter):
+        with BaseTracer.start_as_current_span("agent"):
+            BaseTracer.set_conversation_id("thread-1")
+            with BaseTracer.start_as_current_span("llm"):
+                pass
+        spans = {s.name: s for s in collecting_exporter.spans}
+        assert [
+            spans[name].attributes.get(AttributeKeys.GEN_AI_CONVERSATION_ID)
+            for name in ("agent", "llm")
+        ] == ["thread-1", "thread-1"]
+        assert AttributeKeys.JUDGMENT_SESSION_ID not in spans["llm"].attributes
+
     def test_set_customer_user_id_on_span(self, tracer, collecting_exporter):
         with BaseTracer.start_as_current_span("cuid"):
             BaseTracer.set_customer_user_id("user-xyz")
@@ -192,6 +204,7 @@ class TestScopedContext:
         self, tracer, collecting_exporter
     ):
         with Tracer.scoped_context(
+            conversation_id="thread-347",
             session_id="FT-347",
             customer_id="firetiger",
             customer_user_id="user-123",
@@ -201,6 +214,7 @@ class TestScopedContext:
                 pass
 
         span = next(s for s in collecting_exporter.spans if s.name == "inside")
+        assert span.attributes[AttributeKeys.GEN_AI_CONVERSATION_ID] == "thread-347"
         assert span.attributes[AttributeKeys.JUDGMENT_SESSION_ID] == "FT-347"
         assert span.attributes[AttributeKeys.JUDGMENT_CUSTOMER_ID] == "firetiger"
         assert span.attributes[AttributeKeys.JUDGMENT_CUSTOMER_USER_ID] == "user-123"

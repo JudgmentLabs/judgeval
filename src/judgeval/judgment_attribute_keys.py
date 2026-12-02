@@ -46,6 +46,7 @@ class AttributeKeys(str, Enum):
     JUDGMENT_TEST_RUN_ID = "judgment.test.run_id"
     JUDGMENT_TEST_CASE_ID = "judgment.test.case_id"
 
+    GEN_AI_CONVERSATION_ID = "gen_ai.conversation.id"
     GEN_AI_PROMPT = "gen_ai.prompt"
     GEN_AI_COMPLETION = "gen_ai.completion"
     GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
