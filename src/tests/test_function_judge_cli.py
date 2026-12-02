@@ -187,7 +187,11 @@ def test_a_class_judge_upload_warns_that_class_judges_are_deprecated(
             app, ["scorer", "upload", str(judge), "-p", "demo", "-y"], env=AUTH
         )
 
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "judgeval" and r.levelno == logging.WARNING
+    ]
     assert (result.exit_code, warnings) == (
         0,
         [
