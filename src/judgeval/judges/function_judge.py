@@ -27,9 +27,23 @@ _LIMITS = {
     "max_total_sleep_secs": 0,
 }
 _REQUEST_TIMEOUT_SECONDS = 30
-# The upload check: type-check against the one global a judge gets, and fail
+# The upload check: type-check against the globals a judge gets, and fail
 # if `judge(example)` is missing or has the wrong shape.
-_TYPE_CHECK_STUBS = "from typing import Any\nexample: dict[str, Any]\n"
+_TYPE_CHECK_STUBS = (
+    "from typing import Any\n"
+    "example: dict[str, Any]\n"
+    "def jev(state: dict[str, Any], instructions: str, "
+    "criteria: dict[Any, str] | None = None) -> Any: ...\n"
+)
+# `jev()` only returns its arguments, wrapped in this key; Judgment's eval
+# worker sends them to JEV. It runs after the judge's source, so the judge's
+# line numbers are unchanged.
+_JEV_MARKER = "__judgment_jev__"
+_JEV_DEFINITION = f"""
+def jev(state, instructions, criteria=None):
+    return {{"{_JEV_MARKER}": {{"state": state, "instructions": instructions, "criteria": criteria}}}}
+"""
+_JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
 _RESULT_KEYS = {"value", "reason", "citations", "metrics"}
 _MAX_METRICS = 50
@@ -102,7 +116,7 @@ def run_judge(source: str, example: Dict[str, Any]) -> Any:
         try:
             with pool.checkout(script_name="judge.py", limits=_LIMITS) as session:
                 return session.feed_run(
-                    f"{source}\njudge(example)",
+                    f"{source}\n{_JEV_DEFINITION}\njudge(example)",
                     inputs={"example": example},
                     print_callback=_print_to_stderr,
                 )
@@ -160,14 +174,65 @@ def _output_fields_problem(fields: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _json_size(value: Any) -> int:
+    # Measured as compact UTF-8 JSON, as the runner's JSON.stringify does.
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def _check_jev_request(
+    args: Dict[str, Any], output: OutputType, labels: List[str]
+) -> Dict[str, Any]:
+    """Checks what a judge passed `jev()`, as the code-judge runner does."""
+    if output == "numeric":
+        raise JudgeFailed("jev() needs a binary or categorical judge")
+    choices = ["true", "false"] if output == "binary" else labels
+    criteria = args["criteria"]
+    if criteria is None:
+        criteria = {choice: None for choice in choices}
+    if not isinstance(args["state"], dict):
+        raise JudgeFailed(
+            "Judge called jev() with invalid arguments: state must be a dict"
+        )
+    if not isinstance(args["instructions"], str) or not args["instructions"]:
+        raise JudgeFailed(
+            "Judge called jev() with invalid arguments: instructions must be a non-empty string"
+        )
+    if not isinstance(criteria, dict) or not criteria:
+        raise JudgeFailed(
+            "Judge called jev() with invalid arguments: criteria must be a non-empty dict"
+        )
+    # Python's True and False reach the runner as "true" and "false".
+    criteria = {
+        (str(key).lower() if isinstance(key, bool) else key): description
+        for key, description in criteria.items()
+    }
+    unknown = next((key for key in criteria if key not in choices), None)
+    if unknown is not None:
+        raise JudgeFailed(
+            f'jev() criteria name "{unknown}", which is not one of the judge\'s outputs'
+        )
+    if _json_size(args["state"]) > _JEV_MAX_STATE_BYTES:
+        raise JudgeFailed(f"jev() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB")
+    return {
+        "state": args["state"],
+        "instructions": args["instructions"],
+        "criteria": criteria,
+    }
+
+
 def check_result(
     returned: Any, output: OutputType, labels: List[str]
 ) -> Dict[str, Any]:
     """Checks a judge's return value as the code-judge runner does.
 
     A judge returns its value, or a dict with `value` and optional `reason`,
-    `citations` and `metrics`.
+    `citations` and `metrics`. A judge that returns `jev(...)` gets back
+    `{"jev_request": ...}`: what Judgment would ask JEV, which runs only there.
     """
+    if isinstance(returned, dict) and _JEV_MARKER in returned:
+        return {
+            "jev_request": _check_jev_request(returned[_JEV_MARKER], output, labels)
+        }
     fields = returned if isinstance(returned, dict) else {"value": returned}
     if "value" not in fields:
         raise JudgeFailed("Judge returned an invalid result: missing value")
@@ -176,9 +241,7 @@ def check_result(
     ) or _output_fields_problem(fields)
     if problem:
         raise JudgeFailed(f"Judge returned an invalid result: {problem}")
-    # Measured as compact UTF-8 JSON, as the runner's JSON.stringify does.
-    size = len(json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode())
-    if size > _MAX_RESULT_BYTES:
+    if _json_size(fields) > _MAX_RESULT_BYTES:
         raise JudgeFailed(f"Judge returned more than {_MAX_RESULT_BYTES // 1024} KiB")
     return fields
 

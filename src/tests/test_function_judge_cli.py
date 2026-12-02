@@ -83,6 +83,34 @@ def test_a_conversation_judge_reads_the_conversation_it_is_given(
     ), result.output
 
 
+def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
+    tmp_path: Path,
+) -> None:
+    judge = tmp_path / "refunded.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    return jev({'reply': example['reply']}, 'Was a refund issued?',\n"
+        "               criteria={True: 'It was'})\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"reply": "Refunded $20"}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert (result.exit_code, json.loads(result.output)) == (
+        0,
+        {
+            "jev_request": {
+                "state": {"reply": "Refunded $20"},
+                "instructions": "Was a refund issued?",
+                "criteria": {"true": "It was"},
+            }
+        },
+    ), result.output
+
+
 def test_the_local_test_rejects_code_monty_cannot_run(tmp_path: Path) -> None:
     judge = tmp_path / "judge.py"
     judge.write_text(
