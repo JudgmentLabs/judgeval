@@ -14,7 +14,7 @@ import functools
 import inspect
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from typing import (
@@ -134,6 +134,9 @@ class FinishedRun(TypedDict):
 #: Runs your agent on one case. Receives the case and the definition of
 #: the test environment it names, or ``None`` when it names none. May be async.
 RunCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
+
+#: What ``TestRunsFactory.run`` reports progress on: cases played, then cases scored.
+RunStage = Literal["ran", "scored"]
 
 #: Seconds between checks on whether a run's cases are scored.
 _POLL_SECONDS = 5
@@ -772,6 +775,7 @@ class TestRunsFactory(ProjectScopedFactory):
         trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
         max_concurrency: int = 4,
         timeout_seconds: float = 900,
+        on_progress: Optional[Callable[[RunStage, int, int], None]] = None,
     ) -> FinishedRun:
         """Start a run, play every case through your agent, and wait for the scores.
 
@@ -795,6 +799,10 @@ class TestRunsFactory(ProjectScopedFactory):
         A case with no checks has ``passed`` ``None``: it neither passed nor
         failed.
 
+        ``on_progress(stage, done, total)`` is called as the run moves along:
+        with ``"ran"`` when the run starts and after each case is played, and
+        with ``"scored"`` each time the scores are checked.
+
         ```python
         def run_case(case, environment):
             support_agent(case["input"])
@@ -817,6 +825,9 @@ class TestRunsFactory(ProjectScopedFactory):
         )
         run_id = run["run_id"]
         environments = run.get("environments", {})
+        total = len(run["cases"])
+        progress = on_progress or (lambda stage, done, total: None)
+        progress("ran", 0, total)
 
         def run_one(case: StartedCase) -> None:
             name = case.get("environment")
@@ -836,6 +847,8 @@ class TestRunsFactory(ProjectScopedFactory):
                 case["case_id"]: pool.submit(copy_context().run, run_one, case)
                 for case in run["cases"]
             }
+            for done, _ in enumerate(as_completed(futures.values()), 1):
+                progress("ran", done, total)
         if not Tracer.force_flush():
             judgeval_logger.warning(
                 "Not every span was sent to Judgment; some cases may never be scored."
@@ -854,6 +867,7 @@ class TestRunsFactory(ProjectScopedFactory):
 
         deadline = time.monotonic() + timeout_seconds
         while (summary := self.get(run_id))["cases_scored"] < summary["cases_total"]:
+            progress("scored", summary["cases_scored"], summary["cases_total"])
             if time.monotonic() > deadline:
                 total = summary["cases_total"]
                 raise TimeoutError(
@@ -862,6 +876,7 @@ class TestRunsFactory(ProjectScopedFactory):
                     f"{summary['cases_scored']}/{total} cases are scored"
                 )
             time.sleep(_POLL_SECONDS)
+        progress("scored", summary["cases_scored"], summary["cases_total"])
         return {
             "run_id": run_id,
             "summary": summary,
