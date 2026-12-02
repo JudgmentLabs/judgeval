@@ -46,8 +46,8 @@ def run(case, environment):
     `case["case_id"]` identifies it.
 
     `environment` is the definition of the test environment the case names in
-    its `metadata.environment`, as `{"seed": ..., "tools": ...}`, or None when
-    it names none. `judgeval.testing.current_environment()` returns this same
+    its `metadata.environment`, as `{"seed": ..., "tools": ...}` with either key optional, or
+    None when it names none. `judgeval.testing.current_environment()` returns this same
     dict anywhere inside this call: that is how tool functions marked
     @judgeval.testing.mockable find their canned results under "tools".
 
@@ -55,7 +55,7 @@ def run(case, environment):
     state out of module globals, or pass --concurrency 1.
     """
     # Put the data this case expects in place before the agent runs, e.g.:
-    # if environment:
+    # if environment and "seed" in environment:
     #     my_database.load(environment["seed"])
     return run_agent(case["input"])
 '''
