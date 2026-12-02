@@ -33,7 +33,7 @@ _TYPE_CHECK_STUBS = (
     "from typing import Any\n"
     "example: dict[str, Any]\n"
     "def jev(state: dict[str, Any], instructions: str, "
-    "criteria: dict[Any, str] | None = None) -> Any: ...\n"
+    "criteria: dict[Any, str | None] | None = None) -> Any: ...\n"
 )
 # `jev()` only returns its arguments, wrapped in this key; Judgment's eval
 # worker sends them to JEV. It runs after the judge's source, so the judge's
@@ -179,6 +179,25 @@ def _json_size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
 
 
+_JEV_STATE_TYPES = (
+    "dicts, lists, strings, bools, None, finite floats and ints up to 2**53"
+)
+
+
+def _is_json(value: Any) -> bool:
+    """Whether the runner can send `value` to JEV unchanged, as plain JSON."""
+    if isinstance(value, dict):
+        return all(_is_json(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_is_json(item) for item in value)
+    if value is None or isinstance(value, (str, bool)):
+        return True
+    # Monty hands the runner ints past 2**53 as values JSON can't hold.
+    if isinstance(value, int):
+        return abs(value) <= 2**53
+    return isinstance(value, float) and math.isfinite(value)
+
+
 def _check_jev_request(
     args: Dict[str, Any], output: OutputType, labels: List[str]
 ) -> Dict[str, Any]:
@@ -211,6 +230,8 @@ def _check_jev_request(
         raise JudgeFailed(
             f'jev() criteria name "{unknown}", which is not one of the judge\'s outputs'
         )
+    if not _is_json(args["state"]):
+        raise JudgeFailed(f"jev() state may hold only {_JEV_STATE_TYPES}")
     if _json_size(args["state"]) > _JEV_MAX_STATE_BYTES:
         raise JudgeFailed(f"jev() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB")
     return {
