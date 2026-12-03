@@ -9,6 +9,11 @@ An agent keeps what Judgment runs in a ``.judgment/`` folder at its root:
 ``judgeval test run`` plays every suite in ``judgment.json``, or the ones named
 with ``--suite``, and fails when a case fails. For anything this does not
 cover, call ``client.test_runs.run`` from your own script.
+
+To play each case in a process of its own, such as a container, hand the cases
+over as files. ``judgeval test start --out DIR`` starts the runs and writes one
+file per case. Where a file is delivered, ``judgeval test play FILE`` runs the
+agent on its case and ``judgeval test result FILE`` waits for the score.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import os
 import re
 import runpy
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -30,10 +36,19 @@ from typing import (
     Optional,
     TextIO,
     Tuple,
+    TypedDict,
     cast,
 )
 
-from judgeval.testing import CaseResult, RunCase, RunStage
+from judgeval.testing import (
+    _POLL_SECONDS,
+    CaseResult,
+    EnvironmentDefinition,
+    RunCase,
+    RunStage,
+    StartedCase,
+    play_case,
+)
 
 if TYPE_CHECKING:
     from judgeval import Judgeval
@@ -358,6 +373,41 @@ def _emit(markdown: str, text: str) -> None:
             step_summary.write(markdown + "\n\n")
 
 
+def _wanted_suites(root: Path, suites: List[str]) -> Tuple[str, List[str]]:
+    """The project name, and the suites named or else the ones in ``judgment.json``."""
+    project, configured = load_config(root)
+    wanted = suites or configured
+    if not wanted:
+        raise RunnerError(
+            f'No test suites to run: list them under "suites" in {CONFIG_DIR}/judgment.json '
+            "or pass --suite."
+        )
+    return project, wanted
+
+
+def _load_traced_run(root: Path, project: str) -> RunCase:
+    """``.judgment/run.py``'s ``run``, with a tracer active for the traces it produces."""
+    from judgeval import Tracer
+    from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
+
+    run_case = load_run(root)
+    # An agent that sets up its own tracer on import keeps it. Otherwise test
+    # traces go to a development environment, apart from production traffic.
+    if JudgmentTracerProvider.get_instance().get_active_tracer() is None:
+        Tracer.init(project_name=project, environment="development")
+    return run_case
+
+
+def _run_options(candidate: Optional[str]) -> Dict[str, Any]:
+    """What a run records about what is being tested and what started it."""
+    meta = ci_metadata()
+    return {
+        "candidate": candidate or meta.get("sha"),
+        "candidate_meta": meta,
+        "trigger": "ci" if os.getenv("CI", "").lower() in ("true", "1") else "manual",
+    }
+
+
 def run_suites(
     root: Path,
     suites: List[str],
@@ -366,30 +416,12 @@ def run_suites(
     concurrency: int,
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``. Returns how many cases failed."""
-    from judgeval import Judgeval, Tracer
-    from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
+    from judgeval import Judgeval
 
-    project, configured = load_config(root)
-    wanted = suites or configured
-    if not wanted:
-        raise RunnerError(
-            f'No test suites to run: list them under "suites" in {CONFIG_DIR}/judgment.json '
-            "or pass --suite."
-        )
-    run_case = load_run(root)
-    # An agent that sets up its own tracer on import keeps it. Otherwise test
-    # traces go to a development environment, apart from production traffic.
-    if JudgmentTracerProvider.get_instance().get_active_tracer() is None:
-        Tracer.init(project_name=project, environment="development")
-
+    project, wanted = _wanted_suites(root, suites)
+    run_case = _load_traced_run(root, project)
     client = Judgeval(project_name=project)
-    meta = ci_metadata()
-    run_options = {
-        "candidate": candidate or meta.get("sha"),
-        "candidate_meta": meta,
-        "trigger": "ci" if os.getenv("CI", "").lower() in ("true", "1") else "manual",
-        "max_concurrency": concurrency,
-    }
+    run_options = {**_run_options(candidate), "max_concurrency": concurrency}
     failures = 0
     for suite_id, name in resolve_suites(client, wanted).items():
         # Reported as each suite finishes, so a later suite's error loses nothing.
@@ -399,3 +431,107 @@ def run_suites(
         _emit(markdown, text)
         failures += failed
     return failures
+
+
+class HandedOverCase(TypedDict):
+    """One case of a started run, as the file another process plays it from."""
+
+    run_id: str
+    case: StartedCase
+    #: The definition of the test environment the case names, or ``None``.
+    environment: Optional[EnvironmentDefinition]
+
+
+def hand_over(
+    client: Judgeval, suite_id: str, name: str, out: Path, **run_options: Any
+) -> str:
+    """Start a run of one suite and write ``<case ID>.json`` per case into ``out``.
+
+    Returns a line saying how many cases were written and where the run is.
+    """
+    run = client.test_runs.start(suite_id, **run_options)
+    environments = run.get("environments", {})
+    out.mkdir(parents=True, exist_ok=True)
+    for case in run["cases"]:
+        environment = case.get("environment")
+        handed_over: HandedOverCase = {
+            "run_id": run["run_id"],
+            "case": case,
+            "environment": environments[environment]["definition"]
+            if environment
+            else None,
+        }
+        (out / f"{case['case_id']}.json").write_text(
+            json.dumps(handed_over), encoding="utf-8"
+        )
+    _, where = _link(client, suite_id, "run", run["run_id"])
+    return f"{name}: {len(run['cases'])} cases in {out}, run {where}"
+
+
+def start_suites(
+    root: Path, suites: List[str], candidate: Optional[str], out: Path
+) -> Iterator[str]:
+    """Hand over the named suites, or every suite in ``judgment.json``. Yields a line per suite."""
+    from judgeval import Judgeval
+
+    project, wanted = _wanted_suites(root, suites)
+    client = Judgeval(project_name=project)
+    for suite_id, name in resolve_suites(client, wanted).items():
+        yield hand_over(client, suite_id, name, out, **_run_options(candidate))
+
+
+def read_case(path: Path) -> HandedOverCase:
+    if not path.is_file():
+        raise RunnerError(
+            f"No test case file at {path}. `judgeval test start --out` writes them."
+        )
+    return cast(HandedOverCase, json.loads(path.read_text(encoding="utf-8")))
+
+
+def play(root: Path, path: Path) -> None:
+    """Run the agent on the case in a handed-over file, through ``.judgment/run.py``."""
+    from judgeval import Tracer
+
+    project, _ = load_config(root)
+    handed_over = read_case(path)
+    run_case = _load_traced_run(root, project)
+    play_case(
+        handed_over["run_id"], handed_over["case"], handed_over["environment"], run_case
+    )
+    if not Tracer.force_flush():
+        raise RunnerError(
+            "Not every span was sent to Judgment; the case may never be scored."
+        )
+
+
+def wait_for_result(
+    client: Judgeval, handed_over: HandedOverCase, timeout_seconds: float
+) -> CaseResult:
+    """The handed-over case's result, once Judgment has scored its trace."""
+    run_id, case_id = handed_over["run_id"], handed_over["case"]["case_id"]
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result: CaseResult = next(
+            r
+            for r in client.test_runs.results(run_id)["results"]
+            if r["case_id"] == case_id
+        )
+        if result["scored_at"]:
+            return result
+        if time.monotonic() > deadline:
+            raise TimeoutError(
+                f"Case {case_id} of run {run_id} is unscored after {timeout_seconds:.0f}s, "
+                "which usually means it was not played or produced no trace."
+            )
+        time.sleep(_POLL_SECONDS)
+
+
+def failed_checks(result: CaseResult) -> List[str]:
+    """A line per failed check of one case: what was expected, then the judge's reason."""
+    return [
+        line.replace("`", "")
+        for _, checks in _failed_checks([result], {})
+        for check in checks
+        for line in check
+        if line
+    ]

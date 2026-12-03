@@ -206,6 +206,27 @@ def use_environment(definition: Optional[EnvironmentDefinition]) -> Iterator[Non
         _ENVIRONMENT.reset(token)
 
 
+def play_case(
+    run_id: str,
+    case: StartedCase,
+    definition: Optional[EnvironmentDefinition],
+    run_case: RunCase,
+) -> None:
+    """Run your agent on one case of a started run, in this thread.
+
+    Tags the trace with the run and the case, and runs ``run_case`` in the
+    case's test environment. ``client.test_runs.run`` does this for each
+    case; call it yourself to play a case somewhere that method cannot reach,
+    such as a container that was handed one case.
+    """
+    from judgeval.trace import Tracer
+
+    with Tracer.test_case(run_id, case["case_id"]), use_environment(definition):
+        result = run_case(case, definition)
+        if inspect.iscoroutine(result):
+            asyncio.run(result)
+
+
 @overload
 def mockable(func: _Tool) -> _Tool: ...
 
@@ -835,10 +856,7 @@ class TestRunsFactory(ProjectScopedFactory):
             definition = (
                 copy.deepcopy(environments[name]["definition"]) if name else None
             )
-            with Tracer.test_case(run_id, case["case_id"]), use_environment(definition):
-                result = run_case(case, definition)
-                if inspect.iscoroutine(result):
-                    asyncio.run(result)
+            play_case(run_id, case, definition, run_case)
 
         with ThreadPoolExecutor(max_concurrency) as pool:
             # A worker thread starts with an empty context, where no tracer is
@@ -938,5 +956,6 @@ __all__ = (
     "canned_tool_result",
     "current_environment",
     "mockable",
+    "play_case",
     "use_environment",
 )

@@ -207,6 +207,79 @@ def test_run(
         raise typer.Exit(1)
 
 
+_CASE_FILE = typer.Argument(
+    ...,
+    envvar="JUDGMENT_TEST_CASE",
+    help="A test case file that `judgeval test start --out` wrote",
+)
+
+
+@test_app.command("start")
+def test_start(
+    out: Path = typer.Option(
+        ..., "--out", "-o", help="Folder to write one <case ID>.json per case into"
+    ),
+    suites: list[str] = typer.Option(
+        [],
+        "--suite",
+        "-s",
+        help="Start this test suite, by ID or name, instead of the ones in judgment.json; repeat for each",
+    ),
+    candidate: str = typer.Option(
+        None,
+        "--candidate",
+        help="What is being tested, such as a git SHA or a model name",
+    ),
+):
+    """Start test runs and write each case to a file, to be played elsewhere.
+
+    Each file holds one case and its test environment. Deliver it to the
+    process that runs your agent, such as a container, and there run
+    `judgeval test play FILE`, then `judgeval test result FILE` for the score.
+    """
+    from judgeval.testing import _runner
+
+    with _exit_2_on_error():
+        for line in _runner.start_suites(Path.cwd(), suites, candidate, out):
+            typer.echo(line)
+
+
+@test_app.command("play")
+def test_play(case_file: Path = _CASE_FILE):
+    """Run the agent on one handed-over case, through .judgment/run.py.
+
+    Tags the trace with the case and its run, and applies the case's test
+    environment, as `judgeval test run` does. Exits 2 if the agent raised.
+    """
+    from judgeval.testing import _runner
+
+    with _exit_2_on_error():
+        _runner.play(Path.cwd(), case_file)
+
+
+@test_app.command("result")
+def test_result(
+    case_file: Path = _CASE_FILE,
+    timeout: float = typer.Option(
+        900, "--timeout", help="Seconds to wait for the case to be scored"
+    ),
+):
+    """Wait for one handed-over case's score.
+
+    Exits 1 if the case failed, and 2 if it was not scored in time.
+    """
+    from judgeval.testing import _runner
+
+    with _exit_2_on_error():
+        result = _runner.wait_for_result(
+            _project_client(), _runner.read_case(case_file), timeout
+        )
+    if result["passed"] is False:
+        for line in _runner.failed_checks(result):
+            typer.echo(line, err=True)
+        raise typer.Exit(1)
+
+
 @contextmanager
 def _exit_2_on_error():
     """Report why a `judgeval test` command could not do its job, and exit 2."""

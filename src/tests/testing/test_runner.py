@@ -477,3 +477,112 @@ def test_resolve_suites_takes_an_id_or_a_name_and_refuses_an_unknown_one():
         _runner.RunnerError, match="No test suite with the name or ID 'Nope'"
     ):
         _runner.resolve_suites(client, ["Nope"])
+
+
+HANDED_OVER_RUN = """
+from judgeval.testing import mockable
+from judgeval.trace.tracer import Tracer
+
+@mockable
+def get_menu(restaurant):
+    return {"items": []}
+
+@Tracer.observe(span_type="agent")
+def run(case, environment):
+    return get_menu(case["input"])
+"""
+
+
+def test_a_case_started_here_is_played_from_its_file_as_test_run_would_play_it(
+    tmp_path, monkeypatch, exported_spans
+):
+    monkeypatch.syspath_prepend(str(tmp_path))  # undoes load_run's own insert
+    _runner.init(tmp_path, "lunch-agent", ["Baseline"])
+    (tmp_path / ".judgment" / "run.py").write_text(HANDED_OVER_RUN)
+    definition = {"tools": {"get_menu": [{"return": {"error": "504"}}]}}
+    client = _client([])
+    client.test_runs.start.return_value = _started(
+        _case("c1", "down@1"),
+        _case("c2"),
+        environments={"down@1": {"description": None, "definition": definition}},
+    )
+    out = tmp_path / "cases"
+
+    line = _runner.hand_over(client, "t1", "Baseline", out, candidate="abc")
+    _runner.play(tmp_path, out / "c1.json")
+    _runner.play(tmp_path, out / "c2.json")
+
+    assert line == (
+        f"Baseline: 2 cases in {out}, run "
+        "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs/r1"
+    )
+    client.test_runs.start.assert_called_once_with("t1", candidate="abc")
+    assert json.loads((out / "c1.json").read_text()) == {
+        "run_id": "r1",
+        "case": _case("c1", "down@1"),
+        "environment": definition,
+    }
+    played = {
+        span.attributes[AttributeKeys.JUDGMENT_TEST_CASE_ID]: (
+            span.attributes[AttributeKeys.JUDGMENT_TEST_RUN_ID],
+            json.loads(span.attributes[AttributeKeys.JUDGMENT_OUTPUT]),
+        )
+        for span in exported_spans
+    }
+    assert played == {
+        "c1": ("r1", {"error": "504"}),
+        "c2": ("r1", {"items": []}),
+    }
+
+
+def _handed_over(case_id: str) -> dict:
+    return {"run_id": "r1", "case": _case(case_id), "environment": None}
+
+
+def test_wait_for_result_returns_the_cases_own_result_once_it_is_scored(monkeypatch):
+    monkeypatch.setattr(_runner.time, "sleep", lambda seconds: None)
+    unscored = {**_result("c2", None), "scored_at": None}
+    scored = {**_result("c2", False), "scored_at": "2026-12-02T15:00:00Z"}
+    other = {**_result("c1", True), "scored_at": "2026-12-02T15:00:00Z"}
+    client = MagicMock()
+    client.test_runs.results.side_effect = [
+        {"results": [other, unscored]},
+        {"results": [other, scored]},
+    ]
+
+    result = _runner.wait_for_result(client, _handed_over("c2"), timeout_seconds=60)
+
+    assert result == scored
+    assert _runner.failed_checks(result) == [
+        "Refund issued: expected eq Issued, got Not attempted"
+    ]
+
+
+def test_wait_for_result_times_out_naming_the_case_and_the_run():
+    client = MagicMock()
+    client.test_runs.results.return_value = {
+        "results": [{**_result("c1", None), "scored_at": None}]
+    }
+
+    with pytest.raises(TimeoutError, match="Case c1 of run r1 is unscored"):
+        _runner.wait_for_result(client, _handed_over("c1"), timeout_seconds=-1)
+
+
+def test_test_result_exits_1_with_the_failed_checks_and_takes_the_file_from_the_environment(
+    tmp_path, monkeypatch
+):
+    case_file = tmp_path / "c1.json"
+    case_file.write_text(json.dumps(_handed_over("c1")))
+    monkeypatch.setenv("JUDGMENT_TEST_CASE", str(case_file))
+    client = MagicMock()
+    client.test_runs.results.return_value = {
+        "results": [{**_result("c1", False), "scored_at": "2026-12-02T15:00:00Z"}]
+    }
+    cli = CliRunner()
+
+    with patch("judgeval.cli._project_client", return_value=client):
+        failed = cli.invoke(app, ["test", "result"])
+    missing = cli.invoke(app, ["test", "play", str(tmp_path / "absent.json")])
+
+    assert (failed.exit_code, missing.exit_code) == (1, 2)
+    assert "Refund issued: expected eq Issued, got Not attempted" in failed.output
