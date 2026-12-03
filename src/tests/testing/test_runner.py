@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from unittest.mock import MagicMock, patch
@@ -143,6 +144,36 @@ def test_run_answers_mockable_tools_from_each_cases_environment_sync_or_async():
             create_ticket()
     with pytest.raises(TypeError, match="generator"):
         testing.mockable(lambda: (yield))
+
+
+def test_mockable_raises_a_canned_error_the_way_the_tool_does():
+    class ToolError(Exception):
+        pass
+
+    @testing.mockable(raises=ToolError)
+    def get_menu(restaurant):
+        return {"items": []}
+
+    @testing.mockable(name="get_menu", raises=ToolError)
+    async def fetch_menu(restaurant):
+        return {"items": []}
+
+    down = {
+        "tools": {
+            "get_menu": [
+                {"match": {"restaurant": "Cedar"}, "return": {"error": "504"}},
+                {"return": {"error": "504", "retry": True}},
+            ]
+        }
+    }
+    with testing.use_environment(down):
+        with pytest.raises(ToolError, match="504"):
+            get_menu("Cedar")
+        with pytest.raises(ToolError, match="504"):
+            asyncio.run(fetch_menu("Cedar"))
+        # Only a result that is exactly {"error": ...} raises.
+        assert get_menu("Olive") == {"error": "504", "retry": True}
+    assert get_menu("Cedar") == {"items": []}
 
 
 @pytest.fixture
