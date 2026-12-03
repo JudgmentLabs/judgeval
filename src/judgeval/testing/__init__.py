@@ -53,6 +53,9 @@ class EnvironmentDefinition(TypedDict, total=False):
     tools: Dict[str, List[Dict[str, Any]]]
     #: Starting data, in whatever shape your test runner applies before a case.
     seed: Dict[str, Any]
+    #: The version it was built on, as ``name@version``, when its file extends
+    #: another. Its ``tools`` and ``seed`` already include the base's.
+    extends: str
 
 
 class StartedEnvironment(TypedDict):
