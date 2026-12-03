@@ -232,10 +232,19 @@ def mockable(func: _Tool) -> _Tool: ...
 
 
 @overload
-def mockable(*, name: str) -> Callable[[_Tool], _Tool]: ...
+def mockable(
+    *,
+    name: Optional[str] = None,
+    raises: Optional[Callable[[str], BaseException]] = None,
+) -> Callable[[_Tool], _Tool]: ...
 
 
-def mockable(func: Optional[_Tool] = None, *, name: Optional[str] = None) -> Any:
+def mockable(
+    func: Optional[_Tool] = None,
+    *,
+    name: Optional[str] = None,
+    raises: Optional[Callable[[str], BaseException]] = None,
+) -> Any:
     """Let a test environment answer this tool instead of running it.
 
     While a test case runs in an environment that has a matching rule for the
@@ -246,6 +255,16 @@ def mockable(func: Optional[_Tool] = None, *, name: Optional[str] = None) -> Any
     defaults included; ``**kwargs`` counts as one parameter. The tool's name
     is the function's name unless ``name`` is given. Works on sync and async
     functions, not on generators.
+
+    A tool that fails by raising takes ``raises``: a canned
+    ``{"error": message}`` then raises ``raises(message)`` instead of being
+    returned, so the call fails the way the real tool does.
+
+    ```python
+    @mockable(raises=ToolError)
+    def get_menu(restaurant: str) -> dict:
+        return menu_api.get(restaurant)  # raises ToolError when the API is down
+    ```
 
     ```python
     @Tracer.observe(span_type="tool")
@@ -278,7 +297,10 @@ def mockable(func: Optional[_Tool] = None, *, name: Optional[str] = None) -> Any
                 # Not a call the tool accepts: let the tool raise its own error.
                 return NO_MATCH
             bound.apply_defaults()
-            return canned_tool_result(definition, tool_name, bound.arguments)
+            result = canned_tool_result(definition, tool_name, bound.arguments)
+            if raises and isinstance(result, dict) and result.keys() == {"error"}:
+                raise raises(str(result["error"]))
+            return result
 
         if inspect.iscoroutinefunction(tool):
 
