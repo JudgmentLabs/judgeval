@@ -170,19 +170,23 @@ def test_init(
         )
 
 
+_SUITES = typer.Option(
+    [],
+    "--suite",
+    "-s",
+    help="A test suite, by ID or name, to use instead of the ones in judgment.json; repeat for each",
+)
+_CANDIDATE = typer.Option(
+    None,
+    "--candidate",
+    help="What is being tested, such as a git SHA or a model name",
+)
+
+
 @test_app.command("run")
 def test_run(
-    suites: list[str] = typer.Option(
-        [],
-        "--suite",
-        "-s",
-        help="Run this test suite, by ID or name, instead of the ones in judgment.json; repeat for each",
-    ),
-    candidate: str = typer.Option(
-        None,
-        "--candidate",
-        help="What is being tested, such as a git SHA or a model name",
-    ),
+    suites: list[str] = _SUITES,
+    candidate: str = _CANDIDATE,
     retry_failures: bool = typer.Option(
         False,
         "--retry-failures",
@@ -217,19 +221,13 @@ _CASE_FILE = typer.Argument(
 @test_app.command("start")
 def test_start(
     out: Path = typer.Option(
-        ..., "--out", "-o", help="Folder to write one <case ID>.json per case into"
+        ...,
+        "--out",
+        "-o",
+        help="A new or empty folder to write one <case ID>.json per case into",
     ),
-    suites: list[str] = typer.Option(
-        [],
-        "--suite",
-        "-s",
-        help="Start this test suite, by ID or name, instead of the ones in judgment.json; repeat for each",
-    ),
-    candidate: str = typer.Option(
-        None,
-        "--candidate",
-        help="What is being tested, such as a git SHA or a model name",
-    ),
+    suites: list[str] = _SUITES,
+    candidate: str = _CANDIDATE,
 ):
     """Start test runs and write each case to a file, to be played elsewhere.
 
@@ -275,7 +273,7 @@ def test_result(
             _project_client(), _runner.read_case(case_file), timeout
         )
     if result["passed"] is False:
-        for line in _runner.failed_checks(result):
+        for line in _runner.failed_check_lines(result):
             typer.echo(line, err=True)
         raise typer.Exit(1)
 

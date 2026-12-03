@@ -553,7 +553,7 @@ def test_wait_for_result_returns_the_cases_own_result_once_it_is_scored(monkeypa
     result = _runner.wait_for_result(client, _handed_over("c2"), timeout_seconds=60)
 
     assert result == scored
-    assert _runner.failed_checks(result) == [
+    assert _runner.failed_check_lines(result) == [
         "Refund issued: expected eq Issued, got Not attempted"
     ]
 
@@ -582,7 +582,23 @@ def test_test_result_exits_1_with_the_failed_checks_and_takes_the_file_from_the_
 
     with patch("judgeval.cli._project_client", return_value=client):
         failed = cli.invoke(app, ["test", "result"])
-    missing = cli.invoke(app, ["test", "play", str(tmp_path / "absent.json")])
 
-    assert (failed.exit_code, missing.exit_code) == (1, 2)
+    assert failed.exit_code == 1
     assert "Refund issued: expected eq Issued, got Not attempted" in failed.output
+
+
+def test_test_play_exits_2_with_a_message_for_a_missing_or_half_written_case_file(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    _runner.init(tmp_path, "lunch-agent", [])
+    half_written = tmp_path / "c1.json"
+    half_written.write_text('{"run_id": "r1", "case"')
+    cli = CliRunner()
+
+    missing = cli.invoke(app, ["test", "play", str(tmp_path / "absent.json")])
+    truncated = cli.invoke(app, ["test", "play", str(half_written)])
+
+    assert (missing.exit_code, truncated.exit_code) == (2, 2)
+    assert "No test case file at" in missing.output
+    assert "is not valid JSON" in truncated.output

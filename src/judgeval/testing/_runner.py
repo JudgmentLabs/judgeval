@@ -453,12 +453,12 @@ def hand_over(
     environments = run.get("environments", {})
     out.mkdir(parents=True, exist_ok=True)
     for case in run["cases"]:
-        environment = case.get("environment")
+        name_and_version = case.get("environment")
         handed_over: HandedOverCase = {
             "run_id": run["run_id"],
             "case": case,
-            "environment": environments[environment]["definition"]
-            if environment
+            "environment": environments[name_and_version]["definition"]
+            if name_and_version
             else None,
         }
         (out / f"{case['case_id']}.json").write_text(
@@ -476,16 +476,21 @@ def start_suites(
 
     project, wanted = _wanted_suites(root, suites)
     client = Judgeval(project_name=project)
+    run_options = _run_options(candidate)
     for suite_id, name in resolve_suites(client, wanted).items():
-        yield hand_over(client, suite_id, name, out, **_run_options(candidate))
+        yield hand_over(client, suite_id, name, out, **run_options)
 
 
 def read_case(path: Path) -> HandedOverCase:
+    """The case in a file that ``hand_over`` wrote."""
     if not path.is_file():
         raise RunnerError(
             f"No test case file at {path}. `judgeval test start --out` writes them."
         )
-    return cast(HandedOverCase, json.loads(path.read_text(encoding="utf-8")))
+    try:
+        return cast(HandedOverCase, json.loads(path.read_text(encoding="utf-8")))
+    except json.JSONDecodeError as error:
+        raise RunnerError(f"{path} is not valid JSON: {error}") from error
 
 
 def play(root: Path, path: Path) -> None:
@@ -511,6 +516,9 @@ def wait_for_result(
     run_id, case_id = handed_over["run_id"], handed_over["case"]["case_id"]
     deadline = time.monotonic() + timeout_seconds
     while True:
+        # ponytail: fetches every case's result to read one, so N waiting
+        # processes make N requests of N rows per poll. Filter by case on the
+        # results route once suites are large enough for that to matter.
         result: CaseResult = next(
             r
             for r in client.test_runs.results(run_id)["results"]
@@ -526,12 +534,12 @@ def wait_for_result(
         time.sleep(_POLL_SECONDS)
 
 
-def failed_checks(result: CaseResult) -> List[str]:
-    """A line per failed check of one case: what was expected, then the judge's reason."""
-    return [
-        line.replace("`", "")
-        for _, checks in _failed_checks([result], {})
-        for check in checks
-        for line in check
-        if line
-    ]
+def failed_check_lines(result: CaseResult) -> List[str]:
+    """One failed case as plain text: per failed check, what was expected, then the judge's reason."""
+    lines = []
+    for _, checks in _failed_checks([result], {}):
+        for expected, reason in checks:
+            lines.append(expected.replace("`", ""))
+            if reason:
+                lines.append(f"  {reason}")
+    return lines

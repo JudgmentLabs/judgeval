@@ -196,8 +196,8 @@ def current_environment() -> Optional[EnvironmentDefinition]:
 def use_environment(definition: Optional[EnvironmentDefinition]) -> Iterator[None]:
     """Run the block in a test environment.
 
-    ``client.test_runs.run`` does this around each case. Use it when you play
-    the cases yourself, around the call that runs your agent on one case.
+    ``client.test_runs.run`` does this around each case. To play a case
+    yourself, call ``play_case``, which also tags the trace with the case.
     """
     token = _ENVIRONMENT.set(definition)
     try:
@@ -743,7 +743,7 @@ class TestRunsFactory(ProjectScopedFactory):
     A case that names a test environment carries it as ``case["environment"]``,
     a key of ``run["environments"]``. ``run`` plays each case in its
     environment, so tools marked ``@mockable`` answer from it. If you play the
-    cases yourself, wrap each one in ``use_environment``.
+    cases yourself, play each one with ``play_case``.
     """
 
     __slots__ = ()
