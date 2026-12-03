@@ -10,9 +10,9 @@ from judgeval.cli import app
 from judgeval.testing import _environments
 from judgeval.testing._runner import RunnerError
 
-SKIPPED = (
+NO_VERSION_SKIPPED = (
     "skipped: .judgment/environments/baseline.json exists "
-    "(run `judgeval test env status` to compare)"
+    '(it has no "version"; add --force to replace it)'
 )
 DOWN = {"tools": {"create_ticket": [{"return": {"error": "service unavailable"}}]}}
 
@@ -39,18 +39,48 @@ def _client(stored: dict[str, tuple[int, dict]]) -> MagicMock:
     return client
 
 
+def _judgment(history: dict[str, list[dict]]) -> MagicMock:
+    """A client that publishes into `history`: each name's definitions, @1 first."""
+    client = MagicMock()
+    environments = client.test_environments
+    environments.list.side_effect = lambda: {
+        "test_environments": [
+            {"name": name, "version": len(versions)}
+            for name, versions in history.items()
+        ]
+    }
+    environments.get.side_effect = lambda name, version: {
+        "version": version,
+        "definition": history[name][version - 1],
+    }
+
+    def publish(name, definition, description):
+        history.setdefault(name, []).append(definition)
+        return {"version": len(history[name])}
+
+    environments.create.side_effect = publish
+    environments.add_version.side_effect = publish
+    return client
+
+
 def _write(root, name: str, data: dict) -> None:
     folder = root / ".judgment" / "environments"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{name}.json").write_text(json.dumps(data))
 
 
+def _file(root, name: str) -> dict:
+    return json.loads(
+        (root / ".judgment" / "environments" / f"{name}.json").read_text()
+    )
+
+
 def test_push_creates_a_new_environment_adds_a_changed_one_and_leaves_the_rest(
     tmp_path,
 ):
-    _write(tmp_path, "baseline", {"seed": {"orders": [1]}})
+    _write(tmp_path, "baseline", {"version": 3, "seed": {"orders": [1]}})
     _write(tmp_path, "ticket-down", {**DOWN, "description": "Ticket filing is down."})
-    _write(tmp_path, "edge", {"seed": {"orders": [2]}})
+    _write(tmp_path, "edge", {"version": 1, "seed": {"orders": [2]}})
     client = _client({"baseline": (3, {"seed": {"orders": [1]}}), "edge": (1, {})})
 
     lines = list(_environments.push(client, tmp_path, []))
@@ -100,10 +130,11 @@ def test_pull_writes_each_environment_as_a_file_that_push_sees_as_unchanged(tmp_
 
     assert lines == [
         "ticket-down@2 written to .judgment/environments/ticket-down.json",
-        f"baseline@1 {SKIPPED}",
+        f"baseline@1 {NO_VERSION_SKIPPED}",
     ]
     written = tmp_path / ".judgment" / "environments" / "ticket-down.json"
     assert json.loads(written.read_text()) == {
+        "version": 2,
         "description": "About ticket-down.",
         **DOWN,
     }
@@ -122,14 +153,20 @@ def test_pull_keeps_a_file_saved_while_its_version_was_being_fetched(tmp_path):
 
     client.test_environments.get.side_effect = save_then_fetch
 
-    assert list(_environments.pull(client, tmp_path, [])) == [f"baseline@1 {SKIPPED}"]
+    assert list(_environments.pull(client, tmp_path, [])) == [
+        f"baseline@1 {NO_VERSION_SKIPPED}"
+    ]
     saved = tmp_path / ".judgment" / "environments" / "baseline.json"
     assert json.loads(saved.read_text()) == {"seed": {"mine": True}}
 
 
 def test_push_adds_a_version_when_a_value_changes_from_true_to_1(tmp_path):
     published = {"tools": {"lookup": [{"return": {"found": True}}]}}
-    _write(tmp_path, "edge", {"tools": {"lookup": [{"return": {"found": 1}}]}})
+    _write(
+        tmp_path,
+        "edge",
+        {"version": 1, "tools": {"lookup": [{"return": {"found": 1}}]}},
+    )
     client = _client({"edge": (1, published)})
 
     assert list(_environments.push(client, tmp_path, ["edge"]))[0].startswith(
@@ -151,7 +188,7 @@ def test_push_publishes_nothing_when_any_file_cannot_be_published(tmp_path):
 def test_push_publishes_a_repeated_name_once_and_says_when_only_a_description_differs(
     tmp_path,
 ):
-    _write(tmp_path, "edge", {**DOWN, "description": "New words."})
+    _write(tmp_path, "edge", {"version": 1, **DOWN, "description": "New words."})
     _write(tmp_path, "new", DOWN)
     client = _client({"edge": (1, DOWN)})
 
@@ -183,9 +220,9 @@ def test_env_push_exits_2_with_a_message_outside_a_judgment_folder(
 
 def test_status_says_how_each_file_stands_and_changes_nothing(tmp_path):
     old, new = {"seed": {"orders": [1]}}, {"seed": {"orders": [2]}}
-    _write(tmp_path, "current", new)
-    _write(tmp_path, "behind", old)
-    _write(tmp_path, "edited", {"seed": {"mine": True}})
+    _write(tmp_path, "current", {"version": 2, **new})
+    _write(tmp_path, "behind", {"version": 1, **old})
+    _write(tmp_path, "edited", {"version": 2, "seed": {"mine": True}})
     _write(tmp_path, "local", DOWN)
     client = _client(
         {"current": (2, new), "behind": (2, new), "edited": (2, new), "cloud": (1, {})}
@@ -197,10 +234,10 @@ def test_status_says_how_each_file_stands_and_changes_nothing(tmp_path):
     before = {path.name: path.read_text() for path in folder.iterdir()}
 
     assert list(_environments.status(client, tmp_path)) == [
-        "behind: same as @1; Judgment has @2",
+        "behind: @1, unchanged; Judgment has @2 (pull behind to update)",
         "cloud: only in Judgment (@1); pull writes it",
-        "current: same as @2 (latest)",
-        "edited: differs from every version; push adds @3",
+        "current: @2, unchanged (latest)",
+        "edited: @2 with changes; push adds @3",
         "local: only local; push creates @1",
     ]
     client.test_environments.create.assert_not_called()
@@ -219,7 +256,129 @@ def test_pull_with_force_replaces_only_the_named_file(tmp_path):
     ]
     folder = tmp_path / ".judgment" / "environments"
     assert json.loads((folder / "baseline.json").read_text()) == {
+        "version": 2,
         "description": "About baseline.",
         **DOWN,
     }
     assert json.loads((folder / "edge.json").read_text()) == mine
+
+
+BASELINE = {
+    "seed": {"kb": ["stove"], "orders": [1]},
+    "tools": {"lookup": [{"return": 1}]},
+}
+
+
+def test_push_resolves_extends_sends_the_base_first_and_writes_each_version(tmp_path):
+    _write(tmp_path, "baseline", BASELINE)
+    _write(tmp_path, "down", {"extends": "baseline", "seed": {"kb": None}, **DOWN})
+    history: dict[str, list[dict]] = {}
+    client = _judgment(history)
+
+    assert list(_environments.push(client, tmp_path, ["down"])) == [
+        "baseline@1 created",
+        "down@1 created",
+    ]
+    _write(tmp_path, "baseline", {"version": 1, "seed": {"kb": [], "orders": [2]}})
+    assert list(_environments.push(client, tmp_path, ["baseline"])) == [
+        "baseline@2 added; cases that name baseline@1 stay on it until you change them",
+        "down@2 added; cases that name down@1 stay on it until you change them",
+    ]
+
+    assert history["down"] == [
+        {
+            "seed": {"orders": [1]},
+            "tools": {**BASELINE["tools"], **DOWN["tools"]},
+            "extends": "baseline@1",
+        },
+        {"seed": {"orders": [2]}, **DOWN, "extends": "baseline@2"},
+    ]
+    assert _file(tmp_path, "baseline") == {
+        "version": 2,
+        "seed": {"kb": [], "orders": [2]},
+    }
+    assert _file(tmp_path, "down") == {
+        "version": 2,
+        "extends": "baseline",
+        "seed": {"kb": None},
+        **DOWN,
+    }
+
+
+def test_push_refuses_a_file_behind_with_changes_and_sends_nothing(tmp_path):
+    history = {name: [{"seed": {"n": n}} for n in (1, 2, 3)] for name in ("a", "b")}
+    _write(tmp_path, "a", {"version": 2, "seed": {"n": "mine"}})
+    _write(tmp_path, "b", {"version": 2, "seed": {"n": 2}})
+    client = _judgment(history)
+
+    with pytest.raises(RunnerError) as refused:
+        list(_environments.push(client, tmp_path, []))
+    assert str(refused.value) == (
+        "a.json was pulled as @2 and has changes, but Judgment has @3. Save your "
+        "changes, run judgeval test env pull a --force, and make them again."
+    )
+    client.test_environments.add_version.assert_not_called()
+    assert list(_environments.push(client, tmp_path, ["b"])) == [
+        "b@2 unchanged; Judgment has @3 (judgeval test env pull b to update)"
+    ]
+
+
+def test_pull_writes_a_version_as_its_changes_to_the_base_and_push_sees_it_unchanged(
+    tmp_path,
+):
+    _write(tmp_path, "baseline", BASELINE)
+    _write(tmp_path, "edge", {"extends": "baseline", "seed": {"orders": [2]}})
+    client = _judgment({})
+    list(_environments.push(client, tmp_path, []))
+    _write(
+        tmp_path,
+        "edge",
+        {"version": 1, "extends": "baseline", "seed": {"kb": None, "orders": [3]}},
+    )
+    list(_environments.push(client, tmp_path, ["edge"]))
+    _write(tmp_path, "edge", {"version": 2, "extends": "baseline", "seed": {}})
+
+    assert list(_environments.pull(client, tmp_path, ["edge@2"], force=True)) == [
+        "edge@2 written to .judgment/environments/edge.json"
+    ]
+    assert _file(tmp_path, "edge") == {
+        "version": 2,
+        "extends": "baseline",
+        "seed": {"kb": None, "orders": [3]},
+    }
+    assert list(_environments.push(client, tmp_path, ["edge"])) == [
+        "baseline@1 unchanged",
+        "edge@2 unchanged",
+    ]
+
+
+def test_status_adopts_a_matching_version_and_sees_a_child_built_on_an_older_base(
+    tmp_path,
+):
+    moved = {"seed": {"kb": ["stove", "oven"], "orders": [1]}}
+    changes = {"seed": {"orders": [2]}}
+    _write(tmp_path, "baseline", moved)
+    _write(tmp_path, "edge", {"version": 1, "extends": "baseline", **changes})
+    client = _judgment(
+        {
+            "baseline": [BASELINE, moved],
+            "edge": [
+                {
+                    **BASELINE,
+                    "seed": {"kb": ["stove"], "orders": [2]},
+                    "extends": "baseline@1",
+                }
+            ],
+        }
+    )
+
+    assert list(_environments.status(client, tmp_path)) == [
+        'baseline: no "version"; same as @2, push writes "version": 2',
+        "edge: @1, unchanged; built on baseline@1, baseline.json is @2, push adds @2",
+    ]
+    assert _file(tmp_path, "baseline") == moved
+    assert list(_environments.push(client, tmp_path, ["baseline"]))[0] == (
+        'baseline@2 unchanged; "version": 2 written to baseline.json'
+    )
+    assert _file(tmp_path, "baseline") == {"version": 2, **moved}
+    client.test_environments.create.assert_not_called()
