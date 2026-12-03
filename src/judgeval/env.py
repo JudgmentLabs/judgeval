@@ -1,7 +1,9 @@
 from __future__ import annotations
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
-load_dotenv()
+# The .env of the folder judgeval runs in, or the nearest one above it. Searching
+# from this file instead would miss it whenever judgeval is installed globally.
+load_dotenv(find_dotenv(usecwd=True))
 
 import os
 from typing import overload
