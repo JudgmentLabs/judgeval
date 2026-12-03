@@ -17,6 +17,9 @@ def _case(case_id: str) -> dict:
 def agent(tmp_path, monkeypatch):
     """An agent folder with .judgment/, a Dockerfile and a .env holding a secret."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+    monkeypatch.setenv("JUDGMENT_API_KEY", "jk-secret")
+    monkeypatch.setenv("JUDGMENT_ORG_ID", "o1")
+    monkeypatch.delenv("JUDGMENT_API_URL", raising=False)
     _runner.init(tmp_path, "Lunch Agent", ["Baseline"])
     (tmp_path / "Dockerfile").write_text("FROM python:3.13-slim\n")
     (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-secret\n")
@@ -107,13 +110,10 @@ def test_run_suites_builds_the_image_plays_a_task_per_case_and_counts_failures(a
     # tomllib is 3.11+, and judgeval supports 3.10.
     config = (tasks / "c2" / "task.toml").read_text()
     assert 'docker_image = "judgment-test-lunch-agent"' in config
-    for name in [
-        "ANTHROPIC_API_KEY",
-        "JUDGMENT_API_KEY",
-        "JUDGMENT_API_URL",
-        "JUDGMENT_ORG_ID",
-    ]:
+    for name in ["ANTHROPIC_API_KEY", "JUDGMENT_API_KEY", "JUDGMENT_ORG_ID"]:
         assert f'{name} = "${{{name}:-}}"' in config
+    # Unset here, so the container keeps judgeval's default URL.
+    assert "JUDGMENT_API_URL" not in config
     for folder in ("solution", "tests"):
         handed_over = json.loads((tasks / "c2" / folder / "case.json").read_text())
         assert (handed_over["run_id"], handed_over["case"]["case_id"]) == ("r1", "c2")
@@ -126,7 +126,7 @@ def test_run_suites_builds_the_image_plays_a_task_per_case_and_counts_failures(a
         in (tasks / "c2" / "tests" / "test.sh").read_text()
     )
     written = "".join(path.read_text() for path in tasks.rglob("*") if path.is_file())
-    assert "sk-secret" not in written
+    assert "sk-secret" not in written and "jk-secret" not in written
     assert (agent / ".judgment" / "harbor" / ".gitignore").read_text() == "*\n"
 
 
@@ -168,3 +168,12 @@ def test_run_suites_reads_the_agents_env_file_so_harbor_can_pass_its_values_on(
     with patch.dict(os.environ):
         _run(agent, _client())
         assert os.environ["ANTHROPIC_API_KEY"] == "sk-from-file"
+
+
+def test_run_suites_passes_on_an_api_url_that_is_set(agent, monkeypatch):
+    monkeypatch.setenv("JUDGMENT_API_URL", "https://staging.api.judgmentlabs.ai")
+
+    _run(agent, _client())
+
+    config = (agent / ".judgment" / "harbor" / "tasks" / "c1" / "task.toml").read_text()
+    assert 'JUDGMENT_API_URL = "${JUDGMENT_API_URL:-}"' in config

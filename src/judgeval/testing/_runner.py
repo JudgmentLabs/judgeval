@@ -461,9 +461,9 @@ def hand_over(
             if name_and_version
             else None,
         }
-        (out / f"{case['case_id']}.json").write_text(
-            json.dumps(handed_over), encoding="utf-8"
-        )
+        # "x": never replace a case file that another run wrote.
+        with open(out / f"{case['case_id']}.json", "x", encoding="utf-8") as file:
+            file.write(json.dumps(handed_over))
     _, where = _link(client, suite_id, "run", run["run_id"])
     return f"{name}: {len(run['cases'])} cases in {out}, run {where}"
 
@@ -474,6 +474,11 @@ def start_suites(
     """Hand over the named suites, or every suite in ``judgment.json``. Yields a line per suite."""
     from judgeval import Judgeval
 
+    if out.exists() and any(out.iterdir()):
+        raise RunnerError(
+            f"{out} is not empty. Give `--out` a new or empty folder, so no case "
+            "file from another run is played."
+        )
     project, wanted = _wanted_suites(root, suites)
     client = Judgeval(project_name=project)
     run_options = _run_options(candidate)

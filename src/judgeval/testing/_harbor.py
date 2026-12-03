@@ -15,6 +15,7 @@ environment variables, named in each ``task.toml`` but never written to it.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -78,7 +79,7 @@ def harbor_command() -> List[str]:
 
 
 def task_toml(case_id: str, image: str, variables: List[str]) -> str:
-    # ${NAME:-} is read from the environment Harbor runs in; unset means empty.
+    # ${NAME:-} is read from the environment Harbor runs in.
     passed_on = "\n".join(f'{name} = "${{{name}:-}}"' for name in variables)
     return f"""schema_version = "1.4"
 
@@ -168,11 +169,14 @@ def run_suites(
     client = Judgeval(project_name=project)
     image = build_image(root, project)
     env_file = root / ".env"
-    # Harbor reads each value from this process's environment. The CLI's own
-    # load_dotenv looks upward from where judgeval is installed, which misses
-    # the agent's .env when judgeval is installed globally.
+    # Harbor reads each value from this process's environment. Only set values
+    # are passed on: an empty JUDGMENT_API_URL would replace the default one.
     load_dotenv(env_file)
-    variables = sorted(set(JUDGMENT_VARIABLES) | set(dotenv_values(env_file)))
+    variables = sorted(
+        name
+        for name in set(JUDGMENT_VARIABLES) | set(dotenv_values(env_file))
+        if os.environ.get(name)
+    )
     work = root / CONFIG_DIR / "harbor"
     work.mkdir(parents=True, exist_ok=True)
     (work / ".gitignore").write_text("*\n", encoding="utf-8")

@@ -12,7 +12,6 @@ from pathlib import Path
 import json
 from typing import Optional
 import shlex
-from dotenv import load_dotenv
 from judgeval.utils import resolve_project_id
 from judgeval.internal.api import JudgmentSyncClient
 from judgeval.api import JudgmentApiClient
@@ -23,7 +22,6 @@ from judgeval.version import get_version
 from judgeval.utils.url import url_for
 from judgeval.judges.function_judge import OutputType
 
-load_dotenv()
 
 app = typer.Typer(
     no_args_is_help=True,

@@ -535,6 +535,33 @@ def test_a_case_started_here_is_played_from_its_file_as_test_run_would_play_it(
     }
 
 
+def test_start_refuses_a_folder_that_already_holds_case_files(tmp_path):
+    _runner.init(tmp_path, "lunch-agent", ["Baseline"])
+    out = tmp_path / "cases"
+    out.mkdir()
+    (out / "c1.json").write_text("{}")
+
+    with patch("judgeval.Judgeval") as judgeval:
+        with pytest.raises(_runner.RunnerError, match="is not empty"):
+            list(_runner.start_suites(tmp_path, [], None, out))
+
+    judgeval.assert_not_called()
+    assert (out / "c1.json").read_text() == "{}"
+
+
+def test_hand_over_never_replaces_a_case_file(tmp_path):
+    client = _client([])
+    client.test_runs.start.return_value = _started(_case("c1"))
+    out = tmp_path / "cases"
+    out.mkdir()
+    (out / "c1.json").write_text("{}")
+
+    with pytest.raises(FileExistsError):
+        _runner.hand_over(client, "t1", "Baseline", out)
+
+    assert (out / "c1.json").read_text() == "{}"
+
+
 def _handed_over(case_id: str) -> dict:
     return {"run_id": "r1", "case": _case(case_id), "environment": None}
 
