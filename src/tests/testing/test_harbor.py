@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -156,3 +157,14 @@ def test_harbor_is_fetched_with_uvx_when_it_is_not_installed():
     with patch.object(_harbor.shutil, "which", return_value=None):
         with pytest.raises(_runner.RunnerError, match="needs Harbor"):
             _harbor.harbor_command()
+
+
+def test_run_suites_reads_the_agents_env_file_so_harbor_can_pass_its_values_on(
+    agent, monkeypatch
+):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    (agent / ".env").write_text("ANTHROPIC_API_KEY=sk-from-file\n")
+
+    with patch.dict(os.environ):
+        _run(agent, _client())
+        assert os.environ["ANTHROPIC_API_KEY"] == "sk-from-file"

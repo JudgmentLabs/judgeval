@@ -21,7 +21,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, load_dotenv
 
 from judgeval.testing._runner import (
     CONFIG_DIR,
@@ -167,7 +167,12 @@ def run_suites(
     harbor = harbor_command()
     client = Judgeval(project_name=project)
     image = build_image(root, project)
-    variables = sorted(set(JUDGMENT_VARIABLES) | set(dotenv_values(root / ".env")))
+    env_file = root / ".env"
+    # Harbor reads each value from this process's environment. The CLI's own
+    # load_dotenv looks upward from where judgeval is installed, which misses
+    # the agent's .env when judgeval is installed globally.
+    load_dotenv(env_file)
+    variables = sorted(set(JUDGMENT_VARIABLES) | set(dotenv_values(env_file)))
     work = root / CONFIG_DIR / "harbor"
     work.mkdir(parents=True, exist_ok=True)
     (work / ".gitignore").write_text("*\n", encoding="utf-8")
