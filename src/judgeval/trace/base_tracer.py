@@ -1242,13 +1242,15 @@ class BaseTracer(ABC):
 
     @staticmethod
     def set_session_id(session_id: str) -> None:
-        """Associate the current trace with a conversation session.
+        """Associate the current trace with a session.
 
         Groups multiple requests into a session in the Judgment dashboard.
         Propagates to all child spans. Call this early in your request handler.
+        A session ID does not group model calls into a conversation: set
+        ``Tracer.set_propagating_attribute("gen_ai.conversation.id", ...)`` for that.
 
         Args:
-            session_id: Your session or conversation identifier.
+            session_id: Your session identifier.
 
         Examples:
             ```python
