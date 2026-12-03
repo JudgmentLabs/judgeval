@@ -170,19 +170,23 @@ def test_init(
         )
 
 
+_SUITES = typer.Option(
+    [],
+    "--suite",
+    "-s",
+    help="A test suite, by ID or name, to use instead of the ones in judgment.json; repeat for each",
+)
+_CANDIDATE = typer.Option(
+    None,
+    "--candidate",
+    help="What is being tested, such as a git SHA or a model name",
+)
+
+
 @test_app.command("run")
 def test_run(
-    suites: list[str] = typer.Option(
-        [],
-        "--suite",
-        "-s",
-        help="Run this test suite, by ID or name, instead of the ones in judgment.json; repeat for each",
-    ),
-    candidate: str = typer.Option(
-        None,
-        "--candidate",
-        help="What is being tested, such as a git SHA or a model name",
-    ),
+    suites: list[str] = _SUITES,
+    candidate: str = _CANDIDATE,
     retry_failures: bool = typer.Option(
         False,
         "--retry-failures",
@@ -191,19 +195,99 @@ def test_run(
     concurrency: int = typer.Option(
         4, "--concurrency", min=1, help="How many cases to run at a time"
     ),
+    harbor: bool = typer.Option(
+        False,
+        "--harbor",
+        help="Play each case in its own container with Harbor, from the Dockerfile in this folder",
+    ),
 ):
     """Run test suites through .judgment/run.py.
 
+    With --harbor, each case runs in a fresh container built from the
+    Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
+
     Exits 1 if a case fails, and 2 if the suites could not be run.
+    """
+    from judgeval.testing import _harbor, _runner
+
+    if harbor and retry_failures:
+        raise typer.BadParameter("--retry-failures does not work with --harbor yet.")
+    with _exit_2_on_error():
+        if harbor:
+            failures = _harbor.run_suites(Path.cwd(), suites, candidate, concurrency)
+        else:
+            failures = _runner.run_suites(
+                Path.cwd(), suites, candidate, retry_failures, concurrency
+            )
+    if failures:
+        typer.echo(f"{failures} test case(s) failed", err=True)
+        raise typer.Exit(1)
+
+
+_CASE_FILE = typer.Argument(
+    ...,
+    envvar="JUDGMENT_TEST_CASE",
+    help="A test case file that `judgeval test start --out` wrote",
+)
+
+
+@test_app.command("start")
+def test_start(
+    out: Path = typer.Option(
+        ...,
+        "--out",
+        "-o",
+        help="A new or empty folder to write one <case ID>.json per case into",
+    ),
+    suites: list[str] = _SUITES,
+    candidate: str = _CANDIDATE,
+):
+    """Start test runs and write each case to a file, to be played elsewhere.
+
+    Each file holds one case and its test environment. Deliver it to the
+    process that runs your agent, such as a container, and there run
+    `judgeval test play FILE`, then `judgeval test result FILE` for the score.
     """
     from judgeval.testing import _runner
 
     with _exit_2_on_error():
-        failures = _runner.run_suites(
-            Path.cwd(), suites, candidate, retry_failures, concurrency
+        for line in _runner.start_suites(Path.cwd(), suites, candidate, out):
+            typer.echo(line)
+
+
+@test_app.command("play")
+def test_play(case_file: Path = _CASE_FILE):
+    """Run the agent on one handed-over case, through .judgment/run.py.
+
+    Tags the trace with the case and its run, and applies the case's test
+    environment, as `judgeval test run` does. Exits 2 if the agent raised.
+    """
+    from judgeval.testing import _runner
+
+    with _exit_2_on_error():
+        _runner.play(Path.cwd(), case_file)
+
+
+@test_app.command("result")
+def test_result(
+    case_file: Path = _CASE_FILE,
+    timeout: float = typer.Option(
+        900, "--timeout", help="Seconds to wait for the case to be scored"
+    ),
+):
+    """Wait for one handed-over case's score.
+
+    Exits 1 if the case failed, and 2 if it was not scored in time.
+    """
+    from judgeval.testing import _runner
+
+    with _exit_2_on_error():
+        result = _runner.wait_for_result(
+            _project_client(), _runner.read_case(case_file), timeout
         )
-    if failures:
-        typer.echo(f"{failures} test case(s) failed", err=True)
+    if result["passed"] is False:
+        for line in _runner.failed_check_lines(result):
+            typer.echo(line, err=True)
         raise typer.Exit(1)
 
 
