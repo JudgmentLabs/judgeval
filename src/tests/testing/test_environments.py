@@ -280,8 +280,17 @@ def test_push_resolves_extends_sends_the_base_first_and_writes_each_version(tmp_
         "down@1 created",
     ]
     _write(tmp_path, "baseline", {"version": 1, "seed": {"kb": [], "orders": [2]}})
+    add = client.test_environments.add_version.side_effect
+
+    def someone_publishes_the_base_first(name, definition, description):
+        if name == "baseline" and len(history["baseline"]) == 1:
+            history["baseline"].append({})
+        return add(name, definition, description)
+
+    client.test_environments.add_version.side_effect = someone_publishes_the_base_first
     assert list(_environments.push(client, tmp_path, ["baseline"])) == [
-        "baseline@2 added; cases that name baseline@1 stay on it until you change them",
+        "baseline@3 added, but someone published @2 since you checked; "
+        "check with judgeval test env status",
         "down@2 added; cases that name down@1 stay on it until you change them",
     ]
 
@@ -291,10 +300,10 @@ def test_push_resolves_extends_sends_the_base_first_and_writes_each_version(tmp_
             "tools": {**BASELINE["tools"], **DOWN["tools"]},
             "extends": "baseline@1",
         },
-        {"seed": {"orders": [2]}, **DOWN, "extends": "baseline@2"},
+        {"seed": {"orders": [2]}, **DOWN, "extends": "baseline@3"},
     ]
     assert _file(tmp_path, "baseline") == {
-        "version": 2,
+        "version": 3,
         "seed": {"kb": [], "orders": [2]},
     }
     assert _file(tmp_path, "down") == {

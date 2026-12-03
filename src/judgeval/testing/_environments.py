@@ -140,12 +140,15 @@ def _check_extends(name: str, files: Dict[str, _File]) -> None:
 
 
 def _resolve(changes: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
-    """The base's tools and seed with each key in `changes` replaced, and ``null`` ones removed."""
+    """The base's tools and seed with each key in `changes` replaced, or removed where it is ``null``."""
     resolved = {}
     for key in DEFINITION_KEYS:
         if key in base or key in changes:
             merged = {**base.get(key, {}), **changes.get(key, {})}
-            resolved[key] = {k: v for k, v in merged.items() if v is not None}
+            for k, v in changes.get(key, {}).items():
+                if v is None:
+                    merged.pop(k)
+            resolved[key] = merged
     return resolved
 
 
@@ -318,19 +321,22 @@ def push(client: Judgeval, root: Path, names: List[str]) -> Iterator[str]:
     steps = _plan(client, selected, files, _latest_versions(client))
     if refusals := [step.decision.refusal for step in steps if step.decision.refusal]:
         raise RunnerError("\n".join(refusals))
-    for name, file, definition, decision in steps:
-        yield _publish(client, name, file, definition, decision, folder)
+    published: Dict[str, int] = {}
+    for step in steps:
+        if base := step.file.extends:
+            # The version the base got, should someone have published it since the plan.
+            extends = f"{base}@{published[base]}"
+            step = step._replace(definition={**step.definition, "extends": extends})
+        published[step.name], line = _publish(client, step, folder)
+        yield line
 
 
-def _publish(
-    client: Judgeval,
-    name: str,
-    file: _File,
-    definition: Dict[str, Any],
-    decision: _Decision,
-    folder: Path,
-) -> str:
-    """Carry out one file's push decision, rewrite its version, and say what happened."""
+def _publish(client: Judgeval, step: _Step, folder: Path) -> Tuple[int, str]:
+    """Carry out one file's push decision and rewrite its version.
+
+    Returns the version the file now says, and a line saying what happened.
+    """
+    name, file, definition, decision = step
     environments = client.test_environments
     version = decision.version
     if decision.action == "create":
@@ -366,7 +372,7 @@ def _publish(
         _write_version(folder / f"{name}.json", version)
         if decision.action == "same":
             line += f'; "version": {version} written to {name}.json'
-    return line
+    return version, line
 
 
 def status(client: Judgeval, root: Path) -> Iterator[str]:
@@ -390,10 +396,10 @@ def status(client: Judgeval, root: Path) -> Iterator[str]:
         if name not in files:
             yield f"{name}: only in Judgment (@{latest[name]}); pull writes it"
         else:
-            yield f"{name}: {_standing(client, steps[name])}"
+            yield f"{name}: {_standing(client, steps[name], steps)}"
 
 
-def _standing(client: Judgeval, step: _Step) -> str:
+def _standing(client: Judgeval, step: _Step, steps: Dict[str, _Step]) -> str:
     """What a push would do with one file, as status says it."""
     name, file, definition, decision = step
     mine, version = file.version, decision.version
@@ -411,10 +417,14 @@ def _standing(client: Judgeval, step: _Step) -> str:
             f"(pull {name} to update)"
         )
     if file.extends and (built_on := _built_on_older_base(client, step)):
-        _, base_version = definition["extends"].split("@")
+        base, base_version = definition["extends"].split("@")
+        base_now = (
+            f"{base}.json is @{base_version}"
+            if steps[base].decision.action == "same"
+            else f"{base} moves to @{base_version}"
+        )
         return (
-            f"@{mine}, unchanged; built on {built_on}, {file.extends}.json is "
-            f"@{base_version}, push adds @{version}"
+            f"@{mine}, unchanged; built on {built_on}, {base_now}, push adds @{version}"
         )
     return f"@{mine} with changes; push adds @{version}"
 
