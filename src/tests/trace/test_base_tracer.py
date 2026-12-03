@@ -176,6 +176,48 @@ class TestContextPropagation:
             )
         assert AttributeKeys.JUDGMENT_TEST_RUN_ID not in spans["next-trace"].attributes
 
+    def test_set_attributes_test_case_enum_keys_cross_process_boundary(
+        self, tracer, collecting_exporter
+    ):
+        from judgeval.trace import propagation
+
+        headers: dict = {}
+        with BaseTracer.start_as_current_span("upstream"):
+            BaseTracer.set_attributes(
+                {
+                    AttributeKeys.JUDGMENT_TEST_RUN_ID: "run-1",
+                    AttributeKeys.JUDGMENT_TEST_CASE_ID: "case-1",
+                }
+            )
+            propagation.inject(headers)
+        assert "judgment.test.run_id=run-1" in headers["baggage"]
+        assert "judgment.test.case_id=case-1" in headers["baggage"]
+        with BaseTracer.continue_trace(headers):
+            with BaseTracer.start_as_current_span("downstream"):
+                pass
+        downstream = next(
+            s for s in collecting_exporter.spans if s.name == "downstream"
+        )
+        assert downstream.attributes[AttributeKeys.JUDGMENT_TEST_RUN_ID] == "run-1"
+        assert downstream.attributes[AttributeKeys.JUDGMENT_TEST_CASE_ID] == "case-1"
+
+    def test_set_attribute_test_case_keys_use_configured_serializer(
+        self, tracer, collecting_exporter
+    ):
+        class CaseRef:
+            def __init__(self, case_id: str):
+                self.case_id = case_id
+
+        tracer.serializer = lambda obj: obj.case_id if isinstance(obj, CaseRef) else ""
+        with BaseTracer.start_as_current_span("root"):
+            BaseTracer.set_attribute(
+                AttributeKeys.JUDGMENT_TEST_CASE_ID.value, CaseRef("case-1")
+            )
+            with BaseTracer.start_as_current_span("child"):
+                pass
+        for span in collecting_exporter.spans:
+            assert span.attributes[AttributeKeys.JUDGMENT_TEST_CASE_ID] == "case-1"
+
     def test_set_attribute_other_keys_stay_on_current_span(
         self, tracer, collecting_exporter
     ):

@@ -1043,7 +1043,10 @@ class BaseTracer(ABC):
         if not key or value is None:
             return
         if key in _TEST_CASE_KEYS:
-            BaseTracer._set_propagating_baggage_key(key, str(value))
+            BaseTracer._set_propagating_baggage_key(
+                key.value if isinstance(key, AttributeKeys) else key,
+                str(serialize_attribute(value, BaseTracer._get_serializer())),
+            )
             return
         current_span.set_attribute(
             key,
