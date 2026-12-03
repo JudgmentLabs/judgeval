@@ -195,17 +195,30 @@ def test_run(
     concurrency: int = typer.Option(
         4, "--concurrency", min=1, help="How many cases to run at a time"
     ),
+    harbor: bool = typer.Option(
+        False,
+        "--harbor",
+        help="Play each case in its own container with Harbor, from the Dockerfile in this folder",
+    ),
 ):
     """Run test suites through .judgment/run.py.
 
+    With --harbor, each case runs in a fresh container built from the
+    Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
+
     Exits 1 if a case fails, and 2 if the suites could not be run.
     """
-    from judgeval.testing import _runner
+    from judgeval.testing import _harbor, _runner
 
+    if harbor and retry_failures:
+        raise typer.BadParameter("--retry-failures does not work with --harbor yet.")
     with _exit_2_on_error():
-        failures = _runner.run_suites(
-            Path.cwd(), suites, candidate, retry_failures, concurrency
-        )
+        if harbor:
+            failures = _harbor.run_suites(Path.cwd(), suites, candidate, concurrency)
+        else:
+            failures = _runner.run_suites(
+                Path.cwd(), suites, candidate, retry_failures, concurrency
+            )
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)
         raise typer.Exit(1)
