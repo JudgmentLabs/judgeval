@@ -361,6 +361,27 @@ def test_pull_writes_a_version_as_its_changes_to_the_base_and_push_sees_it_uncha
     ]
 
 
+def test_pull_of_a_child_alone_writes_its_base_at_the_version_it_is_built_on(tmp_path):
+    base_v1 = {"seed": {"orders": [1], "coupon": "x"}}
+    client = _judgment(
+        {
+            "baseline": [base_v1, {"seed": {}}],
+            "child": [{"seed": {"orders": [1]}, "extends": "baseline@1"}],
+        }
+    )
+
+    assert list(_environments.pull(client, tmp_path, ["child"])) == [
+        "child@1 written to .judgment/environments/child.json",
+        "baseline@1 written to .judgment/environments/baseline.json; "
+        "child@1 is built on it",
+    ]
+    assert _file(tmp_path, "baseline") == {"version": 1, **base_v1}
+    assert list(_environments.status(client, tmp_path)) == [
+        "baseline: @1, unchanged; Judgment has @2 (pull baseline to update)",
+        "child: @1, unchanged (latest)",
+    ]
+
+
 def test_status_adopts_a_matching_version_and_sees_a_child_built_on_an_older_base(
     tmp_path,
 ):

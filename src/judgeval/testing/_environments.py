@@ -449,7 +449,8 @@ def pull(
 
     Writes the latest version unless one is named. Yields a line for each.
     Replaces a file only with `force`. A file for an environment built on
-    another holds only its changes to that base version.
+    another holds only its changes to that base version, and the base is
+    written at that version too when the folder has no file for it.
     """
     latest = _latest_versions(client)
     wanted = dict(_parse_reference(reference) for reference in names)
@@ -468,20 +469,31 @@ def pull(
         return
     folder = root / ENVIRONMENTS_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    for name, version in (wanted or dict.fromkeys(latest)).items():
+    todo = [(name, version, "") for name, version in (wanted or latest).items()]
+    for name, version, why in todo:
         version = version or latest[name]
         path = folder / f"{name}.json"
         if path.exists() and not force:
             yield _skipped(name, version, path)
             continue
-        data, note = _file_data(client, client.test_environments.get(name, version))
+        environment = client.test_environments.get(name, version)
+        data, note = _file_data(client, environment)
         try:
             # "x" refuses a file created while the version was being fetched.
             _write_json(path, data, "w" if force else "x")
         except FileExistsError:
             yield _skipped(name, version, path)
             continue
-        yield f"{name}@{version} written to {ENVIRONMENTS_DIR}/{path.name}{note}"
+        yield f"{name}@{version} written to {ENVIRONMENTS_DIR}/{path.name}{note}{why}"
+        base = data.get("extends")
+        if (
+            base
+            and not (folder / f"{base}.json").exists()
+            and base not in {queued for queued, _, _ in todo}
+        ):
+            # Without its base, the file stops status and push for the whole folder.
+            base_version = int(environment["definition"]["extends"].split("@")[1])
+            todo.append((base, base_version, f"; {name}@{version} is built on it"))
 
 
 def _parse_reference(reference: str) -> Tuple[str, Optional[int]]:
