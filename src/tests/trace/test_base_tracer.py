@@ -153,6 +153,39 @@ class TestContextPropagation:
         child = next(s for s in collecting_exporter.spans if s.name == "child")
         assert child.attributes.get(AttributeKeys.JUDGMENT_CUSTOMER_ID) == "cid"
 
+    def test_set_attributes_test_case_keys_propagate_to_children(
+        self, tracer, collecting_exporter
+    ):
+        with BaseTracer.start_as_current_span("root"):
+            BaseTracer.set_attributes(
+                {
+                    AttributeKeys.JUDGMENT_TEST_RUN_ID.value: "run-1",
+                    AttributeKeys.JUDGMENT_TEST_CASE_ID.value: "case-1",
+                }
+            )
+            with BaseTracer.start_as_current_span("child"):
+                with BaseTracer.start_as_current_span("grandchild"):
+                    pass
+        with BaseTracer.start_as_current_span("next-trace"):
+            pass
+        spans = {s.name: s for s in collecting_exporter.spans}
+        for name in ("root", "child", "grandchild"):
+            assert spans[name].attributes[AttributeKeys.JUDGMENT_TEST_RUN_ID] == "run-1"
+            assert (
+                spans[name].attributes[AttributeKeys.JUDGMENT_TEST_CASE_ID] == "case-1"
+            )
+        assert AttributeKeys.JUDGMENT_TEST_RUN_ID not in spans["next-trace"].attributes
+
+    def test_set_attribute_other_keys_stay_on_current_span(
+        self, tracer, collecting_exporter
+    ):
+        with BaseTracer.start_as_current_span("root"):
+            BaseTracer.set_attribute("user_tier", "premium")
+            with BaseTracer.start_as_current_span("child"):
+                pass
+        child = next(s for s in collecting_exporter.spans if s.name == "child")
+        assert "user_tier" not in child.attributes
+
     def test_set_propagating_baggage_key_noop_outside_span(self, tracer):
         BaseTracer._set_propagating_baggage_key("some.key", "val")
 

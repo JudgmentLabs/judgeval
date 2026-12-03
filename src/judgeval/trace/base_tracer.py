@@ -63,6 +63,13 @@ if TYPE_CHECKING:
 TClient = TypeVar("TClient")
 C = TypeVar("C", bound=Callable[..., Any])
 
+_TEST_CASE_KEYS = frozenset(
+    {
+        AttributeKeys.JUDGMENT_TEST_RUN_ID.value,
+        AttributeKeys.JUDGMENT_TEST_CASE_ID.value,
+    }
+)
+
 
 class LLMMetadata(TypedDict, total=False):
     """Token usage and cost metadata for an LLM call.
@@ -1016,6 +1023,10 @@ class BaseTracer(ABC):
         to see in the Judgment dashboard. Non-primitive values (dicts,
         lists, objects) are serialized to strings automatically.
 
+        `judgment.test.run_id` and `judgment.test.case_id` also go on every
+        span started after this call in the current context, as with
+        `Tracer.test_case`, so the whole trace belongs to the test run.
+
         Args:
             key: Attribute name (e.g. `"user_tier"`, `"search_results_count"`).
             value: The value to record.
@@ -1030,6 +1041,9 @@ class BaseTracer(ABC):
         if current_span is None or not current_span.is_recording():
             return
         if not key or value is None:
+            return
+        if key in _TEST_CASE_KEYS:
+            BaseTracer._set_propagating_baggage_key(key, str(value))
             return
         current_span.set_attribute(
             key,
