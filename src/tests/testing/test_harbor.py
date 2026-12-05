@@ -68,13 +68,13 @@ def _client(scored_at: str | None = "2026-12-02T15:00:00Z") -> MagicMock:
     return client
 
 
-def _run(agent, client):
+def _run(agent, client, retry_failures=False):
     with (
         patch("judgeval.Judgeval", return_value=client),
         patch.object(_harbor.shutil, "which", return_value="/usr/bin/tool"),
         patch.object(_harbor.subprocess, "run") as run,
     ):
-        failures = _harbor.run_suites(agent, [], None, concurrency=3)
+        failures = _harbor.run_suites(agent, [], None, retry_failures, concurrency=3)
     return failures, [call.args[0] for call in run.call_args_list]
 
 
@@ -137,6 +137,37 @@ def test_run_suites_prints_the_failed_checks_as_test_run_does(agent, capsys):
     assert "Baseline: 1 passed, 1 failed, 2 total" in out
     assert "FAILED Thai lunch for 8" in out
     assert "No total given." in out
+
+
+def test_retry_failures_plays_only_the_failed_cases_again_and_counts_the_retry(
+    agent, capsys
+):
+    client = _client()
+    first, results = client.test_runs.start.return_value, client.test_runs.results
+    passed = {"case_id": "c2", "passed": True, "checks": [], "scored_at": "later"}
+    client.test_runs.start.side_effect = [
+        first,
+        {"run_id": "r2", "test_suite_version": 1, "cases": [_case("c2")]},
+    ]
+    results.side_effect = [results.return_value, {"results": [passed]}]
+
+    failures, commands = _run(agent, client, retry_failures=True)
+
+    assert failures == 0
+    assert [command[:2] for command in commands] == [
+        ["docker", "build"],
+        ["harbor", "run"],
+        ["harbor", "run"],
+    ]
+    assert client.test_runs.start.call_args.kwargs["case_filter"] == {
+        "kind": "case_ids",
+        "case_ids": ["c2"],
+    }
+    tasks = agent / ".judgment" / "harbor" / "tasks"
+    assert [path.name for path in tasks.iterdir()] == ["c2"]
+    out = capsys.readouterr().out
+    assert "Baseline: 2 passed, 0 failed, 2 total" in out
+    assert "runs/r2" in out
 
 
 def test_run_suites_refuses_to_report_a_run_with_unscored_cases(agent):

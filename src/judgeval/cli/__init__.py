@@ -208,15 +208,10 @@ def test_run(
     """
     from judgeval.testing import _harbor, _runner
 
-    if harbor and retry_failures:
-        raise typer.BadParameter("--retry-failures does not work with --harbor yet.")
     with _exit_2_on_error():
-        if harbor:
-            failures = _harbor.run_suites(Path.cwd(), suites, candidate, concurrency)
-        else:
-            failures = _runner.run_suites(
-                Path.cwd(), suites, candidate, retry_failures, concurrency
-            )
+        failures = (_harbor if harbor else _runner).run_suites(
+            Path.cwd(), suites, candidate, retry_failures, concurrency
+        )
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)
         raise typer.Exit(1)
