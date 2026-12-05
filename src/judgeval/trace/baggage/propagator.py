@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from re import split
+from re import compile, split
 from typing import Iterable, List, Mapping, Optional, Set
 from urllib.parse import quote_plus, unquote_plus
 
@@ -14,11 +14,12 @@ from opentelemetry.propagators.textmap import (
     Setter,
     TextMapPropagator,
 )
-from opentelemetry.util.re import _DELIMITER_PATTERN
 
 _logger = logging.getLogger(__name__)
 
 _BAGGAGE_HEADER = "baggage"
+# Baggage members are separated by commas, with optional whitespace around each.
+_DELIMITER_PATTERN = compile(r"[ \t]*,[ \t]*")
 _default_getter = DefaultGetter()
 _default_setter = DefaultSetter()
 

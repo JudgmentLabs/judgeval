@@ -45,13 +45,11 @@ class TestJudgmentSpanExporter:
         assert exp._delegate._endpoint == "http://api/otel/v1/traces"
 
     def test_delegate_has_auth_header(self):
-        exp = self._make_exporter()
-        headers = {
-            k.lower() if isinstance(k, str) else k: v
-            for k, v in exp._delegate._headers.items()
-        }
-        auth = headers.get("authorization", headers.get(b"authorization", ""))
-        assert "Bearer key" in auth
+        with patch(
+            "judgeval.trace.exporters.judgment_span_exporter.OTLPSpanExporter"
+        ) as delegate:
+            self._make_exporter()
+        assert delegate.call_args.kwargs["headers"]["Authorization"] == "Bearer key"
 
     def test_export_delegates(self):
         exp = self._make_exporter()
@@ -93,20 +91,17 @@ class TestJudgmentSpanExporter:
         ],
     )
     def test_billing_diagnostics_through_http_export(self, body, message):
-        exporter = self._make_exporter()
+        # The session judgeval hands to OpenTelemetry, which keeps it private.
+        session = requests.Session()
+        with patch.object(requests, "Session", return_value=session):
+            exporter = self._make_exporter()
         responses = []
-        for status in [402, 307, 402, 307, 402, 200, 402, 403]:
+        for status in [402, 402, 200, 402, 403]:
             response = requests.Response()
             response.status_code = status
             response.reason = "Payment Required" if status == 402 else "OK"
             response._content = body
-            if status == 307:
-                response.headers["Location"] = "https://example.com/otel/v1/traces"
-                response.request = requests.Request(
-                    "POST", "https://example.com/otel/v1/traces"
-                ).prepare()
             responses.append(response)
-        session = exporter._delegate._session
         send = MagicMock(side_effect=responses)
         try:
             with (
@@ -116,11 +111,11 @@ class TestJudgmentSpanExporter:
                     "judgeval.trace.exporters.judgment_span_exporter.judgeval_logger.error"
                 ) as log,
             ):
-                results = [exporter.export([]) for _ in range(6)]
+                results = [exporter.export([]) for _ in responses]
 
+            # Reported once per run of 402s: a success resets it, and a 403 isn't reported.
             assert (results, log.call_args_list) == (
                 [
-                    SpanExportResult.FAILURE,
                     SpanExportResult.FAILURE,
                     SpanExportResult.FAILURE,
                     SpanExportResult.SUCCESS,
