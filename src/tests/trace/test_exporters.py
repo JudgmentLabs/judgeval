@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 import requests
@@ -40,16 +40,20 @@ class TestJudgmentSpanExporter:
             project_id="proj",
         )
 
-    def test_delegate_endpoint(self):
-        exp = self._make_exporter()
-        assert exp._delegate._endpoint == "http://api/otel/v1/traces"
-
-    def test_delegate_has_auth_header(self):
+    def test_delegate_gets_the_endpoint_and_auth_headers(self):
         with patch(
             "judgeval.trace.exporters.judgment_span_exporter.OTLPSpanExporter"
         ) as delegate:
             self._make_exporter()
-        assert delegate.call_args.kwargs["headers"]["Authorization"] == "Bearer key"
+        delegate.assert_called_once_with(
+            endpoint="http://api/otel/v1/traces",
+            session=ANY,
+            headers={
+                "Authorization": "Bearer key",
+                "X-Organization-Id": "org",
+                "X-Project-Id": "proj",
+            },
+        )
 
     def test_export_delegates(self):
         exp = self._make_exporter()
