@@ -314,38 +314,45 @@ def progress(
             stream.flush()
 
 
-def run_suite(
+#: A played run: its ID and its results.
+Played = Tuple[str, List[CaseResult]]
+
+
+def retry_failed(
+    client: Judgeval,
+    suite_id: str,
+    results: List[CaseResult],
+    links: List[Link],
+    play_retry: Callable[[Dict[str, Any]], Optional[Played]],
+) -> List[CaseResult]:
+    """Play the failed cases once more, with ``play_retry(case_filter)``.
+
+    Returns the results with each retried case's result replaced, and adds the
+    retry's link to ``links``.
+    """
+    failed_ids = [r["case_id"] for r in results if r["passed"] is False]
+    if not failed_ids:
+        return results
+    # The agent and the judges are both models, so one retry of the failed
+    # cases separates a flaky case from a real failure. Only cases that
+    # failed: the server's last_failures also matches cases with no checks.
+    retry = play_retry({"kind": "case_ids", "case_ids": failed_ids})
+    if retry is None:
+        return results
+    retry_id, retry_results = retry
+    links.append(_link(client, suite_id, "retry of failed cases", retry_id))
+    retried = {result["case_id"]: result for result in retry_results}
+    return [retried.get(result["case_id"], result) for result in results]
+
+
+def report_suite(
     client: Judgeval,
     suite_id: str,
     name: str,
-    run_case: RunCase,
-    retry_failures: bool,
-    **run_options: Any,
+    results: List[CaseResult],
+    links: List[Link],
 ) -> Tuple[str, str, int]:
-    """Run one suite. Returns its Markdown report, its plain summary and how many cases failed."""
-    with progress(name) as show:
-        finished = client.test_runs.run(
-            suite_id, run_case, **run_options, on_progress=show
-        )
-    results = finished["results"]
-    links = [_link(client, suite_id, "run", finished["run_id"])]
-    failed_ids = [r["case_id"] for r in results if r["passed"] is False]
-    if retry_failures and failed_ids:
-        # The agent and the judges are both models, so one retry of the failed
-        # cases separates a flaky case from a real failure. Only cases that
-        # failed: the server's last_failures also matches cases with no checks.
-        with progress(f"{name}, retry of failed cases") as show:
-            retry = client.test_runs.run(
-                suite_id,
-                run_case,
-                **run_options,
-                case_filter={"kind": "case_ids", "case_ids": failed_ids},
-                on_progress=show,
-            )
-        links.append(_link(client, suite_id, "retry of failed cases", retry["run_id"]))
-        retried = {result["case_id"]: result for result in retry["results"]}
-        results = [retried.get(result["case_id"], result) for result in results]
-
+    """Returns a suite's Markdown report, its plain summary and how many cases failed."""
     failures = sum(result["passed"] is False for result in results)
     case_names = (
         {
@@ -363,6 +370,38 @@ def run_suite(
         summary(name, results, case_names, links),
         failures,
     )
+
+
+def run_suite(
+    client: Judgeval,
+    suite_id: str,
+    name: str,
+    run_case: RunCase,
+    retry_failures: bool,
+    **run_options: Any,
+) -> Tuple[str, str, int]:
+    """Run one suite. Returns its Markdown report, its plain summary and how many cases failed."""
+
+    def play(name: str, **case_filter: Any) -> Played:
+        with progress(name) as show:
+            finished = client.test_runs.run(
+                suite_id, run_case, **run_options, **case_filter, on_progress=show
+            )
+        return finished["run_id"], finished["results"]
+
+    run_id, results = play(name)
+    links = [_link(client, suite_id, "run", run_id)]
+    if retry_failures:
+        results = retry_failed(
+            client,
+            suite_id,
+            results,
+            links,
+            lambda case_filter: play(
+                f"{name}, retry of failed cases", case_filter=case_filter
+            ),
+        )
+    return report_suite(client, suite_id, name, results, links)
 
 
 def _emit(markdown: str, text: str) -> None:

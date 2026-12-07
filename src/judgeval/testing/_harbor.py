@@ -19,23 +19,24 @@ import os
 import re
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from dotenv import dotenv_values, load_dotenv
 
 from judgeval.testing._runner import (
     CONFIG_DIR,
+    Played,
     RunnerError,
     _emit,
     _link,
-    _pages,
     _run_options,
     _wanted_suites,
     hand_over,
-    report,
+    report_suite,
     resolve_suites,
-    summary,
+    retry_failed,
 )
 
 if TYPE_CHECKING:
@@ -127,36 +128,47 @@ def build_image(root: Path, project: str) -> str:
     return image
 
 
-def report_run(client: Judgeval, suite_id: str, name: str, run_id: str) -> int:
-    """Print the run's report, as ``judgeval test run`` does. Returns how many cases failed."""
+def play_run(
+    client: Judgeval,
+    harbor_run: List[str],
+    tasks: Path,
+    image: str,
+    variables: List[str],
+    suite_id: str,
+    name: str,
+    **run_options: Any,
+) -> Optional[Played]:
+    """Start a run of one suite and play each case in its own container.
+
+    ``harbor_run`` is the Harbor command that runs the tasks in ``tasks``.
+    Returns ``None`` when the run has no cases.
+    """
+    cases = tasks.parent / "cases"
+    for folder in (cases, tasks):
+        shutil.rmtree(folder, ignore_errors=True)
+    print(hand_over(client, suite_id, name, cases, **run_options), flush=True)
+    case_files = sorted(cases.glob("*.json"))
+    if not case_files:
+        return None
+    for case_file in case_files:
+        write_task(tasks, case_file, image, variables)
+    subprocess.run(harbor_run, check=False)
+    run_id = json.loads(case_files[0].read_text(encoding="utf-8"))["run_id"]
     results = client.test_runs.results(run_id)["results"]
     if unscored := sum(result["scored_at"] is None for result in results):
         raise RunnerError(
             f"{name}: {unscored} of {len(results)} cases were not scored. "
             f"Harbor's job log under {CONFIG_DIR}/harbor/jobs says why."
         )
-    failures = sum(result["passed"] is False for result in results)
-    case_names = (
-        {
-            case["case_id"]: case["name"]
-            for case in _pages(
-                client.test_suites.list_cases, "cases", test_suite_id=suite_id
-            )
-            if case.get("name")
-        }
-        if failures
-        else {}
-    )
-    links = [_link(client, suite_id, "run", run_id)]
-    _emit(
-        report(name, results, case_names, links),
-        summary(name, results, case_names, links),
-    )
-    return failures
+    return run_id, results
 
 
 def run_suites(
-    root: Path, suites: List[str], candidate: Optional[str], concurrency: int
+    root: Path,
+    suites: List[str],
+    candidate: Optional[str],
+    retry_failures: bool,
+    concurrency: int,
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``, one container per case.
 
@@ -180,25 +192,36 @@ def run_suites(
     work = root / CONFIG_DIR / "harbor"
     work.mkdir(parents=True, exist_ok=True)
     (work / ".gitignore").write_text("*\n", encoding="utf-8")
+    tasks = work / "tasks"
+    harbor_run = (
+        harbor
+        + ["run", "--yes", "--agent", "oracle", "--path", str(tasks)]
+        + ["--jobs-dir", str(work / "jobs"), "--n-concurrent", str(concurrency)]
+    )
+    play = partial(play_run, client, harbor_run, tasks, image, variables)
     run_options = _run_options(candidate)
 
     failures = 0
     for suite_id, name in resolve_suites(client, wanted).items():
-        cases, tasks = work / "cases", work / "tasks"
-        for folder in (cases, tasks):
-            shutil.rmtree(folder, ignore_errors=True)
-        print(hand_over(client, suite_id, name, cases, **run_options), flush=True)
-        run_id = None
-        for case_file in sorted(cases.glob("*.json")):
-            run_id = json.loads(case_file.read_text(encoding="utf-8"))["run_id"]
-            write_task(tasks, case_file, image, variables)
-        if run_id is None:
+        played = play(suite_id, name, **run_options)
+        if played is None:
             continue
-        subprocess.run(
-            harbor
-            + ["run", "--yes", "--agent", "oracle", "--path", str(tasks)]
-            + ["--jobs-dir", str(work / "jobs"), "--n-concurrent", str(concurrency)],
-            check=False,
-        )
-        failures += report_run(client, suite_id, name, run_id)
+        run_id, results = played
+        links = [_link(client, suite_id, "run", run_id)]
+        if retry_failures:
+            results = retry_failed(
+                client,
+                suite_id,
+                results,
+                links,
+                lambda case_filter: play(
+                    suite_id,
+                    f"{name}, retry of failed cases",
+                    **run_options,
+                    case_filter=case_filter,
+                ),
+            )
+        markdown, text, failed = report_suite(client, suite_id, name, results, links)
+        _emit(markdown, text)
+        failures += failed
     return failures
