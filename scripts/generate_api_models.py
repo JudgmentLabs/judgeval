@@ -110,9 +110,9 @@ def render_method(
         r"\{(\w+)\}", lambda m: "{encode_path_segment(" + snake_case(m[1]) + ")}", path
     )
     params_arg = "{" + ", ".join(f'"{p["name"]}": {p["name"]}' for p in query) + "}"
-    # A deprecated route's description leads with the sentence saying what replaces it.
+    # A deprecated route's description starts with one `Deprecated: use X.` sentence.
     deprecation = (
-        f"\n\n        {op['description'].split('. ')[0]}.\n        "
+        f"\n\n        {op['description'].split('. ')[0].rstrip('.')}.\n        "
         if op.get("deprecated")
         else ""
     )
