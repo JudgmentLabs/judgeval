@@ -78,23 +78,40 @@ keys_app = typer.Typer(
     rich_markup_mode=None,
 )
 
-app.add_typer(keys_app, name="keys", help="Manage ingest API keys")
+app.add_typer(keys_app, name="keys", help="Write API keys to an env file")
+
+
+# By the claim code's prefix: the route that redeems it, and the variable its
+# key belongs in. An ingest key goes to the tracer, a personal key to the SDK.
+_CLAIMS = {
+    "jkc_": ("/v1/ingest-api-keys/claim", "JUDGMENT_INGEST_KEY"),
+    "jpc_": ("/v1/api-keys/claim", "JUDGMENT_API_KEY"),
+}
 
 
 @keys_app.command("claim")
 def keys_claim(
-    code: str = typer.Argument(help="Claim code from the create_ingest_api_key tool"),
+    code: str = typer.Argument(
+        help="Claim code from the create_ingest_api_key or create_personal_api_key tool"
+    ),
     env_file: Path = typer.Option(
         Path(".env"), "--env-file", help="The env file to write the key to"
     ),
 ):
-    """Swap a claim code for an ingest API key and write it to an env file.
+    """Swap a claim code for the API key it reserved and write it to an env file.
 
-    Writes JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID, and prints only their names,
-    so the key never appears in a terminal or a coding agent's context.
+    Writes JUDGMENT_INGEST_KEY for an ingest key or JUDGMENT_API_KEY for a
+    personal key, with JUDGMENT_ORG_ID, and prints only their names, so the key
+    never appears in a terminal or a coding agent's context.
     """
     import httpx
-    from dotenv import set_key
+    from dotenv import get_key, set_key
+
+    claim = _CLAIMS.get(code[:4])
+    if claim is None:
+        typer.echo("Error: not a claim code. One starts with jkc_ or jpc_.", err=True)
+        raise typer.Exit(2)
+    route, variable = claim
 
     if env_file.is_symlink():
         typer.echo(f"Error: {env_file} is a symlink. Pass the file itself.", err=True)
@@ -112,17 +129,16 @@ def keys_claim(
     if ignored == 1:
         typer.echo(f"Error: git would commit {env_file}. Ignore it first.", err=True)
         raise typer.Exit(2)
-    # Before redeeming, so a file that cannot be written does not spend the code.
+    # Before redeeming, so a file that cannot be read and written does not spend
+    # the code.
     try:
-        os.close(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        os.close(os.open(env_file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600))
     except OSError as error:
-        typer.echo(f"Error: cannot write {env_file}: {error}", err=True)
+        typer.echo(f"Error: cannot read and write {env_file}: {error}", err=True)
         raise typer.Exit(2) from None
 
     try:
-        response = httpx.post(
-            url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
-        )
+        response = httpx.post(url_for(route), json={"code": code}, timeout=30)
     except httpx.RequestError as error:
         typer.echo(f"Error: could not reach Judgment: {error}", err=True)
         raise typer.Exit(2) from None
@@ -131,11 +147,18 @@ def keys_claim(
         raise typer.Exit(2)
     key = response.json()
 
-    set_key(env_file, "JUDGMENT_INGEST_KEY", key["api_key"])
+    replaced = get_key(env_file, "JUDGMENT_ORG_ID")
+    set_key(env_file, variable, key["api_key"])
     set_key(env_file, "JUDGMENT_ORG_ID", key["organization_id"])
     typer.echo(
-        f"Wrote JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID for key '{key['name']}' to {env_file}."
+        f"Wrote {variable} and JUDGMENT_ORG_ID for key '{key['name']}' to {env_file}."
     )
+    if replaced and replaced != key["organization_id"]:
+        typer.echo(
+            f"Warning: {env_file} had JUDGMENT_ORG_ID={replaced}. "
+            "Other keys in it may belong to that organization.",
+            err=True,
+        )
 
 
 def _stdin_is_a_terminal() -> bool:
