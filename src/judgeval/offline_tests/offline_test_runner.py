@@ -496,6 +496,7 @@ class OfflineTestRunner:
     def run(
         self,
         test_config: TestConfig,
+        *,
         judge_versions: Optional[List[JudgeVersionPin]] = None,
         dataset_version: Optional[int | str] = None,
         pass_condition_fn: Optional[PassConditionFn] = None,
