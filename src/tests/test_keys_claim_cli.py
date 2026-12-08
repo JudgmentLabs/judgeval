@@ -52,3 +52,25 @@ def test_refuses_an_env_file_git_would_commit(
     )
 
     assert (result.exit_code, claimed) == (2, [])
+
+
+def test_refuses_a_symlinked_env_file(tmp_path: Path, claimed: list[dict]) -> None:
+    (tmp_path / "real.env").write_text("")
+    (tmp_path / ".env").symlink_to(tmp_path / "real.env")
+
+    result = CliRunner().invoke(
+        app, ["keys", "claim", "jkc_code", "--env-file", str(tmp_path / ".env")]
+    )
+
+    assert (result.exit_code, claimed) == (2, [])
+
+
+def test_does_not_spend_the_code_when_the_file_cannot_be_written(
+    tmp_path: Path, claimed: list[dict]
+) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["keys", "claim", "jkc_code", "--env-file", str(tmp_path / "missing" / ".env")],
+    )
+
+    assert (result.exit_code != 0, claimed) == (True, [])

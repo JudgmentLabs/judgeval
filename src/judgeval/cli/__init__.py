@@ -84,7 +84,9 @@ app.add_typer(keys_app, name="keys", help="Manage ingest API keys")
 @keys_app.command("claim")
 def keys_claim(
     code: str = typer.Argument(help="Claim code from the create_ingest_api_key tool"),
-    env_file: Path = typer.Option(Path(".env"), "--env-file"),
+    env_file: Path = typer.Option(
+        Path(".env"), "--env-file", help="The env file to write the key to"
+    ),
 ):
     """Swap a claim code for an ingest API key and write it to an env file.
 
@@ -94,16 +96,24 @@ def keys_claim(
     import httpx
     from dotenv import set_key
 
-    # Exit 1 means git would commit the file: it is tracked, or not ignored.
-    # Exit 128 means it is outside a repository.
-    ignored = subprocess.run(
-        ["git", "check-ignore", "-q", env_file.name],
-        cwd=env_file.resolve().parent,
-        capture_output=True,
-    )
-    if ignored.returncode == 1:
-        typer.echo(f"Error: add {env_file} to .gitignore first.", err=True)
+    if env_file.is_symlink():
+        typer.echo(f"Error: {env_file} is a symlink. Pass the file itself.", err=True)
         raise typer.Exit(2)
+    # Exit 1 means git would commit the file: it is tracked, or not ignored.
+    # Exit 128, or no git, means it is outside a repository.
+    try:
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", env_file.name],
+            cwd=env_file.resolve().parent,
+            capture_output=True,
+        ).returncode
+    except FileNotFoundError:
+        ignored = 128
+    if ignored == 1:
+        typer.echo(f"Error: git would commit {env_file}. Ignore it first.", err=True)
+        raise typer.Exit(2)
+    # Before redeeming, so a file that cannot be written does not spend the code.
+    env_file.touch(mode=0o600, exist_ok=True)
 
     response = httpx.post(
         url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
@@ -113,7 +123,6 @@ def keys_claim(
         raise typer.Exit(2)
     key = response.json()
 
-    env_file.touch(mode=0o600, exist_ok=True)
     set_key(env_file, "JUDGMENT_INGEST_KEY", key["api_key"])
     set_key(env_file, "JUDGMENT_ORG_ID", key["organization_id"])
     typer.echo(
