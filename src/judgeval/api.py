@@ -16,6 +16,7 @@ from judgeval.internal.api.models import (
     AddTestCasesResponse,
     AddTraceTagsRequest,
     AddTraceTagsResponse,
+    CancelEvalBackfillResponse,
     CancelTestRunResponse,
     CreateIssueRequest,
     CreateIssueResponse,
@@ -46,6 +47,7 @@ from judgeval.internal.api.models import (
     EvaluateTracesRequest,
     EvaluateTracesResponse,
     GetConversationDisplayRulesResponse,
+    GetEvalBackfillResponse,
     GetIssueResponse,
     GetJudgeLabelResponse,
     GetJudgeRequest,
@@ -69,6 +71,8 @@ from judgeval.internal.api.models import (
     ListTraceHealthFailuresResponse,
     OfflineDatasetPageResponse,
     PreparedTestRunResponse,
+    PreviewEvalBackfillRequest,
+    PreviewEvalBackfillResponse,
     PublicSqlRequest,
     PublicSqlResponse,
     PublicSqlSchemaResponse,
@@ -90,6 +94,8 @@ from judgeval.internal.api.models import (
     SetJudgeJevOptimizationEnabledResponse,
     SetJudgePreprocessingScriptRequest,
     SetJudgePreprocessingScriptResponse,
+    StartEvalBackfillRequest,
+    StartEvalBackfillResponse,
     StartTestRunRequest,
     StartTestRunResponse,
     TestCaseInput,
@@ -448,6 +454,62 @@ class JudgmentApiClient(JudgmentSyncClient):
                     "cursor_example_id": cursor_example_id,
                 }
             ),
+        )
+
+    def start_eval_backfill(
+        self, project_id: str, payload: StartEvalBackfillRequest
+    ) -> StartEvalBackfillResponse:
+        """Start an eval backfill (`POST /v1/projects/{projectId}/eval-backfills`)."""
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills",
+                self.base_url,
+            ),
+            payload,
+            None,
+        )
+
+    def get_eval_backfill(
+        self, project_id: str, run_id: str
+    ) -> GetEvalBackfillResponse:
+        """Get an eval backfill (`GET /v1/projects/{projectId}/eval-backfills/{runId}`)."""
+        return self._request(
+            "GET",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/{encode_path_segment(run_id)}",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def cancel_eval_backfill(
+        self, project_id: str, run_id: str
+    ) -> CancelEvalBackfillResponse:
+        """Cancel an eval backfill (`POST /v1/projects/{projectId}/eval-backfills/{runId}/cancel`)."""
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/{encode_path_segment(run_id)}/cancel",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def preview_eval_backfill(
+        self, project_id: str, payload: PreviewEvalBackfillRequest
+    ) -> PreviewEvalBackfillResponse:
+        """Preview an eval backfill (`POST /v1/projects/{projectId}/eval-backfills/preview`)."""
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/preview",
+                self.base_url,
+            ),
+            payload,
+            None,
         )
 
     def list_issues(
@@ -1275,7 +1337,7 @@ class JudgmentApiClient(JudgmentSyncClient):
     ) -> EvaluateTracesResponse:
         """Evaluate stored traces (`POST /v1/projects/{projectId}/traces/evaluate`).
 
-        Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations.
+        Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations.
         """
         return self._request(
             "POST",
@@ -1292,7 +1354,7 @@ class JudgmentApiClient(JudgmentSyncClient):
     ) -> EvaluateAllTracesResponse:
         """Evaluate recent traces (`POST /v1/projects/{projectId}/traces/evaluate-all`).
 
-        Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations.
+        Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations.
         """
         return self._request(
             "POST",
