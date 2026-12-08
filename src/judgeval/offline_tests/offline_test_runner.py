@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import inspect
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, cast
 
@@ -23,7 +21,6 @@ from judgeval.logger import judgeval_logger
 from judgeval.offline_tests.types import OfflineTestResult, TestConfig
 from judgeval.utils.url import url_for
 
-AgentFunction = Callable[..., Any]
 PassConditionFn = Callable[[Dict[str, Any], List[ScorerData]], bool]
 
 
@@ -46,7 +43,6 @@ class JudgeVersionPin(TypedDict, total=False):
 
 
 TERMINAL_STATUSES = frozenset({"completed", "error", "cancelled"})
-EXAMPLES_PAGE_SIZE = 100
 # Server default and maximum page size for test-run items reads.
 ITEMS_PAGE_SIZE = 200
 
@@ -96,69 +92,6 @@ def normalize_judge_versions(
     return normalized
 
 
-def build_agent_kwargs(
-    agent_function: AgentFunction,
-    data: Dict[str, Any],
-    field_mapping: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
-    """Map an example's data fields onto the agent entrypoint's parameters.
-
-    Each declared parameter is filled from the example field of the same name,
-    or from a custom-mapped field via ``field_mapping`` (which maps each
-    parameter name to the dataset field it reads). Example fields the entrypoint
-    does not declare are
-    ignored -- so a dataset can carry extra columns (e.g. ``trace``) the agent
-    doesn't use -- unless the entrypoint accepts ``**kwargs``, in which case the
-    leftover fields are passed through too. The match succeeds as long as the
-    example supplies every required (no-default) parameter.
-
-    Raises:
-        TypeError: only if a required parameter has no matching example field.
-    """
-    field_mapping = field_mapping or {}
-    signature = inspect.signature(agent_function)
-    params = signature.parameters
-
-    accepts_var_keyword = any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
-    keyword_params = {
-        name: p
-        for name, p in params.items()
-        if p.kind
-        in (
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.KEYWORD_ONLY,
-        )
-    }
-
-    kwargs: Dict[str, Any] = {}
-    missing: List[str] = []
-    for name, p in keyword_params.items():
-        source = field_mapping.get(name, name)
-        if source in data:
-            kwargs[name] = data[source]
-        elif p.default is inspect.Parameter.empty:
-            missing.append(source)
-
-    if missing:
-        raise TypeError(
-            f"Agent entrypoint {agent_function.__name__}() requires example "
-            f"field(s) {sorted(missing)} that are not present in the example "
-            "data (check the dataset schema or pass a field_mapping)."
-        )
-
-    # A **kwargs entrypoint opts into receiving everything; forward any example
-    # fields not already bound to a named parameter under their own names.
-    if accepts_var_keyword:
-        consumed = {field_mapping.get(name, name) for name in keyword_params}
-        for field, value in data.items():
-            if field not in consumed and field not in kwargs:
-                kwargs[field] = value
-
-    return kwargs
-
-
 def _parse_reason(raw: Any) -> Dict[str, Any]:
     """Coerce a stored scorer reason into the `{text, citations?}` wire shape."""
     if isinstance(raw, dict) and isinstance(raw.get("text"), str):
@@ -186,17 +119,13 @@ class OfflineTestRunner:
     Used by `client.offline_tests.run()` -- you don't instantiate it
     directly. The lifecycle is:
 
-    1. Resolve the dataset version under test and fetch its examples.
-    2. Optionally call the agent entrypoint once per dataset example,
-       wrapped in an `OfflineTracer` so each call produces an offline
-       trace. All traces are flushed before the run is created.
-    3. `POST test-runs` -- creates the run pinned to the dataset version
-       fetched in step 1, attaching any agent traces (`agent_traces`) so
-       server-side judge evaluation is queued with the agent's trace in
-       judge context.
-    4. Wait for the run to reach a terminal status and fetch per-example
+    1. Resolve the dataset version under test.
+    2. `POST test-runs` -- creates the run pinned to the dataset version
+       resolved in step 1, queuing server-side judge evaluation of each
+       example's existing trace.
+    3. Wait for the run to reach a terminal status and fetch per-example
        results.
-    5. Evaluate the optional `pass_condition_fn` per row and PATCH the
+    4. Evaluate the optional `pass_condition_fn` per row and PATCH the
        per-evaluation-run `success` outcomes onto the test run. Skipped
        entirely when no pass condition is given.
     """
@@ -227,9 +156,7 @@ class OfflineTestRunner:
         Returns the raw version entry (`version_id`, `version_number`,
         ...) for the requested version -- a version number (int), a
         version ID (str), or the latest version when `dataset_version`
-        is None. The resolved version is the one whose examples are
-        fetched *and* the one pinned at run creation, so the two always
-        match.
+        is None. The resolved version is the one pinned at run creation.
 
         Raises:
             ValueError: If the dataset has no versions or no version
@@ -272,109 +199,17 @@ class OfflineTestRunner:
             f"dataset of test config '{test_config.name}'"
         )
 
-    def fetch_examples(
-        self,
-        test_config: TestConfig,
-        version_number: int,
-    ) -> List[Dict[str, Any]]:
-        """Fetch every example of one dataset version.
-
-        Pages through the dataset's ``/page`` endpoint, which returns:
-
-        ```json
-        {
-          "dataset": {...},
-          "entries": [
-            {
-              "item":    {"id": "...", "version_added": 1, "example_id": "...", "created_at": "<item ts>", ...},
-              "example": {"example_id": "...", "data": {...}, "offline_trace_id": "...|null", "metadata": {...}, "created_at": "<example ts>"}
-            }
-          ],
-          "metadata": {"hasMore": true|false, "nextCursor": {"created_at": "...", "example_id": "..."} | null}
-        }
-        ```
-
-        Returns a list of dicts with keys ``example_id``, ``data`` (always a
-        ``dict``), ``offline_trace_id``, and ``created_at`` drawn from the
-        nested ``example`` object.  Pagination uses ``metadata.nextCursor``
-        verbatim; the cursor is never derived from individual entries.
-        """
-        examples: List[Dict[str, Any]] = []
-        cursor_created_at: Optional[str] = None
-        cursor_example_id: Optional[str] = None
-        page_count = 0
-        max_pages = 10_000
-
-        while True:
-            if page_count >= max_pages:
-                raise RuntimeError(
-                    f"fetch_examples exceeded {max_pages} pages for dataset of "
-                    f"test config '{test_config.name}'; aborting to prevent runaway loop"
-                )
-            try:
-                page = self._client.get_projects_datasets_by_dataset_identifier_page(
-                    project_id=self._project_id,
-                    dataset_identifier=test_config.dataset_id,
-                    version=str(version_number),
-                    limit=str(EXAMPLES_PAGE_SIZE),
-                    cursor_created_at=cursor_created_at,
-                    cursor_example_id=cursor_example_id,
-                )
-            except JudgmentAPIError as e:
-                raise map_judgment_api_error(
-                    e,
-                    f"Failed to fetch examples for dataset of test config "
-                    f"'{test_config.name}': {e.detail}",
-                ) from e
-            page_count += 1
-
-            entries = [e for e in page.get("entries") or [] if isinstance(e, dict)]
-            for entry in entries:
-                example = entry["example"]
-                data = example.get("data")
-                if isinstance(data, str):
-                    try:
-                        data = orjson.loads(data)
-                    except orjson.JSONDecodeError:
-                        data = None
-                examples.append(
-                    {
-                        "example_id": example.get("example_id"),
-                        "data": data if isinstance(data, dict) else {},
-                        "offline_trace_id": example.get("offline_trace_id"),
-                        "created_at": example.get("created_at"),
-                    }
-                )
-
-            metadata = page.get("metadata") or {}
-            has_more = metadata.get("hasMore")
-            next_cursor = metadata.get("nextCursor")
-            if not has_more or not next_cursor:
-                break
-
-            cursor_created_at = str(next_cursor["created_at"])
-            cursor_example_id = str(next_cursor["example_id"])
-
-        return examples
-
     def create_test_run(
         self,
         test_config: TestConfig,
         dataset_version: Optional[int | str] = None,
         judge_versions: Optional[List[JudgeVersionPin]] = None,
         source: str = "sdk",
-        agent_traces: Optional[Dict[str, str]] = None,
         name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a test run and return the prepared payload.
 
-        Creation queues server-side judge evaluation immediately. When
-        `agent_traces` is provided, each
-        `{example_id, agent_offline_trace_id}` pair is attached so judges
-        evaluate with the agent's trace in context; the server validates
-        the example IDs against the dataset version (422 on unknown or
-        duplicate IDs). Callers must therefore flush agent traces before
-        calling this.
+        Creation queues server-side judge evaluation immediately.
         """
         payload: Dict[str, Any] = {
             "test_config_id": test_config.id,
@@ -391,12 +226,6 @@ class OfflineTestRunner:
         if normalized:
             payload["judge_versions"] = normalized
 
-        if agent_traces:
-            payload["agent_traces"] = [
-                {"example_id": example_id, "agent_offline_trace_id": trace_id}
-                for example_id, trace_id in agent_traces.items()
-            ]
-
         try:
             prepared = self._client.post_projects_test_runs(
                 project_id=self._project_id,
@@ -408,88 +237,6 @@ class OfflineTestRunner:
                 e,
                 f"Failed to create test run for config '{test_config.name}': {e.detail}",
             ) from e
-
-    def run_agent(
-        self,
-        agent_function: AgentFunction,
-        examples: List[Dict[str, Any]],
-        progress: Optional[Progress] = None,
-        field_mapping: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, str]:
-        """Call the agent entrypoint once per dataset example.
-
-        Each call is wrapped in the `OfflineTracer` machinery so it
-        produces a dedicated offline trace; the resulting trace IDs are
-        returned keyed by example ID. Entrypoint/example field mismatches
-        raise immediately; runtime errors inside the agent are recorded on
-        the trace and logged, and the loop continues. The previously
-        active tracer (if any) is restored once the loop finishes, so
-        subsequent `@observe` spans do not route to the offline endpoint.
-
-        Before returning, the offline tracer is force-flushed and its
-        provider shut down, so every agent trace is exported by the time
-        the test run is created with these trace IDs attached.
-        """
-        from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
-        from judgeval.trace.offline_tracer import OfflineTracer
-
-        proxy = JudgmentTracerProvider.get_instance()
-        previous_tracer = proxy.get_active_tracer()
-
-        captured: List[Example] = []
-        tracer = OfflineTracer.create(
-            project_name=self._project_name,
-            api_key=self._client.api_key,
-            organization_id=self._client.organization_id,
-            api_url=self._client.base_url,
-            set_active=True,
-            dataset=captured,
-        )
-        try:
-            wrapped = tracer.observe(agent_function, span_type="agent")
-            is_async = inspect.iscoroutinefunction(agent_function)
-
-            task = None
-            if progress is not None:
-                task = progress.add_task(
-                    f"Running agent over {len(examples)} example(s)...", total=None
-                )
-
-            agent_traces: Dict[str, str] = {}
-            for index, example in enumerate(examples):
-                example_id = example.get("example_id") or ""
-                data = example.get("data") or {}
-                kwargs = build_agent_kwargs(agent_function, data, field_mapping)
-
-                before = len(captured)
-                try:
-                    if is_async:
-                        asyncio.run(wrapped(**kwargs))
-                    else:
-                        wrapped(**kwargs)
-                except Exception as exc:
-                    judgeval_logger.error(
-                        f"Agent entrypoint raised for example {example_id}: {exc}"
-                    )
-
-                for produced in captured[before:]:
-                    offline_trace_id = produced._properties.get("offline_trace_id")
-                    if example_id and offline_trace_id:
-                        agent_traces[example_id] = offline_trace_id
-                        break
-
-                if progress is not None and task is not None:
-                    progress.update(
-                        task,
-                        description=f"Running agent... ({index + 1}/{len(examples)})",
-                    )
-        finally:
-            tracer.force_flush()
-            proxy.restore_active(previous_tracer)
-            proxy.deregister(tracer)
-            tracer._tracer_provider.shutdown()
-
-        return agent_traces
 
     def wait_for_completion(
         self,
@@ -584,7 +331,6 @@ class OfflineTestRunner:
     def build_results(
         self,
         items: List[Dict[str, Any]],
-        agent_traces: Dict[str, str],
         pass_condition_fn: Optional[PassConditionFn] = None,
     ) -> List[ScoringResult]:
         """Convert raw test-run items into `ScoringResult` objects.
@@ -635,7 +381,6 @@ class OfflineTestRunner:
                 ScoringResult(
                     scorers_data=scorers_data,
                     data_object=example,
-                    trace_id=agent_traces.get(example_id),
                 )
             )
         return results
@@ -751,21 +496,18 @@ class OfflineTestRunner:
     def run(
         self,
         test_config: TestConfig,
-        agent_function: Optional[AgentFunction] = None,
+        *,
         judge_versions: Optional[List[JudgeVersionPin]] = None,
         dataset_version: Optional[int | str] = None,
         pass_condition_fn: Optional[PassConditionFn] = None,
         assert_test: bool = False,
         timeout_seconds: int = 600,
         run_name: Optional[str] = None,
-        field_mapping: Optional[Dict[str, str]] = None,
     ) -> OfflineTestResult:
         """Execute the full offline-test lifecycle for a test config.
 
-        When ``agent_function`` is omitted, no agent is invoked: the judges
-        score each example's existing trace (the dataset's trace-typed
-        column / ``offline_trace_id``). When provided, the agent is run once
-        per example first and the judges score the resulting agent trace.
+        The judges score each example's existing trace (the dataset's
+        trace-typed column / ``offline_trace_id``).
         """
         if assert_test and pass_condition_fn is None:
             raise ValueError(
@@ -780,14 +522,14 @@ class OfflineTestRunner:
 
         version = self.resolve_dataset_version(test_config, dataset_version)
         version_number = int(version.get("version_number") or 0)
-        examples = self.fetch_examples(test_config, version_number)
+        example_count = int(version.get("item_count") or 0)
 
         console.print(
             f"[dim]Dataset version:[/dim] {version_number} | "
-            f"[dim]Examples:[/dim] {len(examples)}"
+            f"[dim]Examples:[/dim] {example_count}"
         )
 
-        # Pin the run to the exact version the examples were fetched from.
+        # Pin the run to the exact version resolved above.
         pinned_version: int | str = (
             dataset_version if isinstance(dataset_version, str) else version_number
         )
@@ -798,21 +540,10 @@ class OfflineTestRunner:
             TimeElapsedColumn(),
             console=console,
         ) as progress:
-            # The agent runs before the test run exists; run_agent flushes
-            # the offline tracer (and shuts down its provider) before
-            # returning, so all agent traces are exported by the time they
-            # are attached to the run below.
-            agent_traces: Dict[str, str] = {}
-            if agent_function is not None and examples:
-                agent_traces = self.run_agent(
-                    agent_function, examples, progress, field_mapping
-                )
-
             prepared = self.create_test_run(
                 test_config,
                 dataset_version=pinned_version,
                 judge_versions=judge_versions,
-                agent_traces=agent_traces,
                 name=run_name,
             )
             test_run = prepared.get("test_run") or {}
@@ -821,7 +552,7 @@ class OfflineTestRunner:
 
             console.print(f"[dim]Run:[/dim] {test_run_id}")
             judgeval_logger.info(
-                f"Created test run {test_run_id} over {len(examples)} examples"
+                f"Created test run {test_run_id} over {example_count} examples"
             )
 
             status = self.wait_for_completion(test_run_id, timeout_seconds, progress)
@@ -829,7 +560,7 @@ class OfflineTestRunner:
         items, items_url = self.fetch_items(test_run_id)
         ui_results_url = items_url or ui_results_url
 
-        results = self.build_results(items, agent_traces, pass_condition_fn)
+        results = self.build_results(items, pass_condition_fn)
 
         if pass_condition_fn is not None:
             self.report_success(test_run_id, prepared, items, results)
@@ -841,7 +572,6 @@ class OfflineTestRunner:
             status=status,
             ui_results_url=ui_results_url,
             results=results,
-            agent_offline_trace_ids=agent_traces,
         )
 
         if assert_test:

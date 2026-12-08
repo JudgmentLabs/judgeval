@@ -58,15 +58,12 @@ class OfflineTestResult:
         results: One `ScoringResult` per dataset example, with per-judge
             `ScorerData` entries. When a `pass_condition_fn` was supplied,
             each `ScorerData.success` carries the per-row outcome.
-        agent_offline_trace_ids: Mapping of example ID to the offline
-            trace produced by the agent entrypoint (agent testing only).
     """
 
     test_run_id: str
     status: str
     ui_results_url: Optional[str] = None
     results: List[ScoringResult] = field(default_factory=list)
-    agent_offline_trace_ids: Dict[str, str] = field(default_factory=dict)
 
     @property
     def passed(self) -> Optional[bool]:
