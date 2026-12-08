@@ -7,7 +7,6 @@ from judgeval.exceptions import JudgmentAPIError, map_judgment_api_error
 from judgeval.internal.api import JudgmentSyncClient
 from judgeval.logger import judgeval_logger
 from judgeval.offline_tests.offline_test_runner import (
-    AgentFunction,
     JudgeVersionPin,
     OfflineTestRunner,
     PassConditionFn,
@@ -46,15 +45,11 @@ class OfflineTestsFactory:
         print(result.ui_results_url)
         ```
 
-        Agent testing with a pass condition:
+        Run with a pass condition:
 
         ```python
-        def my_agent(input: str) -> str:
-            return agent.invoke(input)
-
         result = client.offline_tests.run(
             test_config="nightly-regression",
-            agent_function=my_agent,
             pass_condition_fn=lambda fields, scorers: all(
                 s.value != "No" for s in scorers
             ),
@@ -219,40 +214,24 @@ class OfflineTestsFactory:
     def run(
         self,
         test_config: Union[str, TestConfig],
-        agent_function: Optional[AgentFunction] = None,
+        *,
         judge_versions: Optional[List[JudgeVersionPin]] = None,
         dataset_version: Optional[int | str] = None,
         pass_condition_fn: Optional[PassConditionFn] = None,
         assert_test: bool = False,
         timeout_seconds: int = 600,
         run_name: Optional[str] = None,
-        field_mapping: Optional[Dict[str, str]] = None,
     ) -> Optional[OfflineTestResult]:
         """Run an offline test for a test config.
 
-        Fetches the dataset version's examples, optionally calls your
-        agent entrypoint once per example (each call producing an offline
-        trace), then creates the test run with the agent traces attached
-        so server-side judges evaluate with the agent's trace in context.
-        Waits for results and, when `pass_condition_fn` is given, PATCHes
+        Fetches the dataset version's examples, creates the test run so
+        server-side judges score each example's existing trace (the
+        dataset's trace-typed column, or the example's `offline_trace_id`),
+        waits for results and, when `pass_condition_fn` is given, PATCHes
         each row's pass/fail outcome onto the run's stored results.
-
-        Without `agent_function`, no agent is run: the judges score each
-        example's existing trace -- the dataset's trace-typed column (or the
-        example's `offline_trace_id`). With `agent_function`, the agent is
-        run once per example and the judges score the agent's trace instead.
 
         Args:
             test_config: Test config name, ID, or `TestConfig` object.
-            agent_function: Optional agent entrypoint. Called once per
-                dataset example with the example's data fields as
-                same-named keyword arguments; a signature mismatch raises
-                `TypeError`. Each call is wrapped in an `OfflineTracer`
-                and its offline trace is attributed to the result row.
-                The agent runs *before* the test run is created; the
-                collected traces are attached at creation so judges see
-                them in context. When omitted, the judges score each
-                example's existing trace instead.
             judge_versions: Optional version pins, e.g.
                 `[{"name": "helpfulness", "tag": "prod"}]` or
                 `[{"name": "helpfulness", "version": "1.2"}]`. Judges not
@@ -273,12 +252,6 @@ class OfflineTestsFactory:
             timeout_seconds: Maximum seconds to wait for judge results.
             run_name: Optional display name for this run. Defaults to an
                 auto-generated name server-side when omitted.
-            field_mapping: Optional map from an agent parameter name to the
-                dataset field it should read, for when a parameter is named
-                differently from its field (e.g. parameter ``input`` reading
-                field ``question``). Unmapped parameters fall back to the field
-                of the same name. Example fields the agent does not declare are
-                ignored.
 
         Returns:
             An `OfflineTestResult`, or `None` if the project is not
@@ -288,8 +261,6 @@ class OfflineTestsFactory:
             ValueError: If `assert_test` is set without `pass_condition_fn`,
                 or if `dataset_version` does not match any version of the
                 config's dataset.
-            TypeError: If the agent entrypoint cannot accept an example's
-                fields.
             JudgmentValidationError: If the server rejects the run (e.g.
                 unknown judge version, empty dataset).
             JudgmentTestError: If `assert_test` is set and any row fails.
@@ -313,12 +284,10 @@ class OfflineTestsFactory:
         )
         return runner.run(
             config,
-            agent_function=agent_function,
             judge_versions=judge_versions,
             dataset_version=dataset_version,
             pass_condition_fn=pass_condition_fn,
             assert_test=assert_test,
             timeout_seconds=timeout_seconds,
             run_name=run_name,
-            field_mapping=field_mapping,
         )
