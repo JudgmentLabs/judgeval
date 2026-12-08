@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,7 +14,6 @@ from judgeval.exceptions import (
 )
 from judgeval.offline_tests.offline_test_runner import (
     OfflineTestRunner,
-    build_agent_kwargs,
     normalize_judge_versions,
 )
 from judgeval.offline_tests.types import OfflineTestResult, TestConfig
@@ -193,48 +192,6 @@ class TestNormalizeJudgeVersions:
             [{"name": "j", "tag": "prod", "extra": "x"}]
         )
         assert normalized == [{"name": "j", "tag": "prod"}]
-
-
-class TestBuildAgentKwargs:
-    def test_maps_fields_to_kwargs(self):
-        def agent(input):
-            return input
-
-        assert build_agent_kwargs(agent, {"input": "q"}) == {"input": "q"}
-
-    def test_unexpected_field_ignored(self):
-        def agent(input):
-            return input
-
-        # Extra example fields the agent doesn't declare are ignored.
-        assert build_agent_kwargs(agent, {"input": "q", "other": 1}) == {"input": "q"}
-
-    def test_field_mapping_renames_source_field(self):
-        def agent(input):
-            return input
-
-        assert build_agent_kwargs(agent, {"question": "q"}, {"input": "question"}) == {
-            "input": "q"
-        }
-
-    def test_var_keyword_accepts_everything(self):
-        def agent(**kwargs):
-            return kwargs
-
-        assert build_agent_kwargs(agent, {"a": 1, "b": 2}) == {"a": 1, "b": 2}
-
-    def test_missing_required_param_raises(self):
-        def agent(input, expected_output):
-            return input
-
-        with pytest.raises(TypeError, match="requires example field"):
-            build_agent_kwargs(agent, {"input": "q"})
-
-    def test_defaulted_params_optional(self):
-        def agent(input, mode="fast"):
-            return input
-
-        assert build_agent_kwargs(agent, {"input": "q"}) == {"input": "q"}
 
 
 class TestDatasetResolution:
@@ -522,22 +479,6 @@ class TestCreateTestRun:
         ]
         assert "versioned_results" not in payload
 
-    def test_agent_traces_attached_to_payload(self):
-        runner, client = _make_runner()
-        client.post_projects_test_runs.return_value = dict(PREPARED)
-        runner.create_test_run(CONFIG, agent_traces={"ex-1": "trace-abc"})
-        payload = client.post_projects_test_runs.call_args.kwargs["payload"]
-        assert payload["agent_traces"] == [
-            {"example_id": "ex-1", "agent_offline_trace_id": "trace-abc"}
-        ]
-
-    def test_empty_agent_traces_omitted(self):
-        runner, client = _make_runner()
-        client.post_projects_test_runs.return_value = dict(PREPARED)
-        runner.create_test_run(CONFIG, agent_traces={})
-        payload = client.post_projects_test_runs.call_args.kwargs["payload"]
-        assert "agent_traces" not in payload
-
     def test_maps_422_to_validation_error(self):
         runner, client = _make_runner()
         client.post_projects_test_runs.side_effect = JudgmentAPIError(
@@ -550,7 +491,7 @@ class TestCreateTestRun:
 class TestBuildResults:
     def test_builds_scoring_results(self):
         runner, _ = _make_runner()
-        results = runner.build_results(ITEMS, agent_traces={})
+        results = runner.build_results(ITEMS)
         assert len(results) == 1
         result = results[0]
         assert isinstance(result.data_object, Example)
@@ -571,15 +512,8 @@ class TestBuildResults:
             assert all(isinstance(s, ScorerData) for s in scorers)
             return scorers[0].value == "Yes"
 
-        results = runner.build_results(
-            ITEMS, agent_traces={}, pass_condition_fn=pass_fn
-        )
+        results = runner.build_results(ITEMS, pass_condition_fn=pass_fn)
         assert results[0].scorers_data[0].success is True
-
-    def test_agent_trace_recorded_on_result(self):
-        runner, _ = _make_runner()
-        results = runner.build_results(ITEMS, agent_traces={"ex-1": "trace-abc"})
-        assert results[0].trace_id == "trace-abc"
 
 
 class TestReportSuccess:
@@ -587,7 +521,6 @@ class TestReportSuccess:
         runner, client = _make_runner()
         results = runner.build_results(
             ITEMS,
-            agent_traces={},
             pass_condition_fn=lambda fields, scorers: True,
         )
         runner.report_success("run-1", PREPARED, ITEMS, results)
@@ -603,7 +536,6 @@ class TestReportSuccess:
         runner, client = _make_runner()
         results = runner.build_results(
             ITEMS,
-            agent_traces={},
             pass_condition_fn=lambda fields, scorers: False,
         )
         runner.report_success("run-1", PREPARED, ITEMS, results)
@@ -659,7 +591,7 @@ class TestReportSuccess:
             }
         ]
         results = runner.build_results(
-            items, agent_traces={}, pass_condition_fn=lambda fields, scorers: True
+            items, pass_condition_fn=lambda fields, scorers: True
         )
         runner.report_success("run-1", prepared, items, results)
         payload = client._request.call_args.kwargs["payload"]
@@ -699,7 +631,7 @@ class TestReportSuccess:
             }
         ]
         results = runner.build_results(
-            items, agent_traces={}, pass_condition_fn=lambda fields, scorers: True
+            items, pass_condition_fn=lambda fields, scorers: True
         )
         runner.report_success("run-1", prepared, items, results)
         payload = client._request.call_args.kwargs["payload"]
@@ -724,7 +656,7 @@ class TestReportSuccess:
             }
         ]
         results = runner.build_results(
-            items, agent_traces={}, pass_condition_fn=lambda fields, scorers: True
+            items, pass_condition_fn=lambda fields, scorers: True
         )
         runner.report_success("run-1", PREPARED, items, results)
         client._request.assert_not_called()
@@ -740,14 +672,14 @@ class TestReportSuccess:
             422, "evaluation_run_id er-x does not belong to run-1", None
         )
         results = runner.build_results(
-            ITEMS, agent_traces={}, pass_condition_fn=lambda fields, scorers: True
+            ITEMS, pass_condition_fn=lambda fields, scorers: True
         )
         with pytest.raises(JudgmentValidationError):
             runner.report_success("run-1", PREPARED, ITEMS, results)
 
 
 class TestRunOrchestration:
-    def test_full_lifecycle_without_agent(self):
+    def test_full_lifecycle(self):
         runner, client = _make_runner()
         _stub_lifecycle(client)
         outcome = runner.run(CONFIG, pass_condition_fn=lambda fields, scorers: True)
@@ -807,88 +739,6 @@ class TestRunOrchestration:
                 assert_test=True,
             )
 
-    def test_agent_function_invoked_per_fetched_example(self):
-        runner, client = _make_runner()
-        _stub_lifecycle(client)
-        calls = []
-
-        def agent(input):
-            calls.append(input)
-            return f"answer to {input}"
-
-        def fake_run_agent(agent_function, examples, progress=None, field_mapping=None):
-            # examples come from the dataset fetch, not the prepare response
-            assert [e["example_id"] for e in examples] == ["ex-1"]
-            for example in examples:
-                agent_function(**example["data"])
-            return {"ex-1": "trace-abc"}
-
-        with patch.object(OfflineTestRunner, "run_agent", side_effect=fake_run_agent):
-            outcome = runner.run(CONFIG, agent_function=agent)
-
-        assert calls == ["q1"]
-        assert outcome.agent_offline_trace_ids == {"ex-1": "trace-abc"}
-        # agent traces were attached at run creation; without a pass
-        # condition nothing is reported back after the run
-        assert _request_calls(client, "PATCH") == []
-        client.post_projects_eval_results.assert_not_called()
-
-    def test_agent_with_pass_condition_patches_success_only(self):
-        runner, client = _make_runner()
-        _stub_lifecycle(client)
-
-        def fake_run_agent(agent_function, examples, progress=None, field_mapping=None):
-            return {"ex-1": "trace-abc"}
-
-        with patch.object(OfflineTestRunner, "run_agent", side_effect=fake_run_agent):
-            runner.run(
-                CONFIG,
-                agent_function=lambda input: input,
-                pass_condition_fn=lambda fields, scorers: True,
-            )
-
-        patches = _request_calls(client, "PATCH")
-        assert len(patches) == 1
-        payload = patches[0].kwargs["payload"]
-        # only evaluation_run_id + success cross the wire -- no trace echo
-        assert payload == {
-            "successes": [{"evaluation_run_id": "er-1", "success": True}]
-        }
-        client.post_projects_eval_results.assert_not_called()
-
-    def test_agent_runs_before_run_creation_and_traces_attached(self):
-        runner, client = _make_runner()
-        _stub_lifecycle(client)
-        order = []
-
-        def fake_run_agent(agent_function, examples, progress=None, field_mapping=None):
-            order.append("agent")
-            assert client.post_projects_test_runs.call_count == 0
-            return {"ex-1": "trace-abc"}
-
-        def fake_post(**kwargs):
-            order.append("create")
-            return dict(PREPARED)
-
-        client.post_projects_test_runs.side_effect = fake_post
-
-        with patch.object(OfflineTestRunner, "run_agent", side_effect=fake_run_agent):
-            runner.run(CONFIG, agent_function=lambda input: input)
-
-        assert order == ["agent", "create"]
-        payload = client.post_projects_test_runs.call_args.kwargs["payload"]
-        assert payload["agent_traces"] == [
-            {"example_id": "ex-1", "agent_offline_trace_id": "trace-abc"}
-        ]
-        assert payload["dataset_version_number"] == 1
-
-    def test_no_agent_traces_key_without_agent(self):
-        runner, client = _make_runner()
-        _stub_lifecycle(client)
-        runner.run(CONFIG)
-        payload = client.post_projects_test_runs.call_args.kwargs["payload"]
-        assert "agent_traces" not in payload
-
     def test_run_pins_resolved_dataset_version(self):
         runner, client = _make_runner()
         _stub_lifecycle(client)
@@ -904,198 +754,8 @@ class TestRunOrchestration:
         assert payload["dataset_version_id"] == "v1"
         assert "dataset_version_number" not in payload
 
-    def test_traces_flushed_before_run_creation(self):
-        runner, client = _make_runner()
-        _stub_lifecycle(client)
-        client.api_key = "key"
-        client.organization_id = "org"
-        client.base_url = "http://localhost"
-
-        tracer = MagicMock()
-
-        def fake_create(**kwargs):
-            dataset = kwargs["dataset"]
-
-            def observe(func, span_type=None):
-                def wrapper(**call_kwargs):
-                    result = func(**call_kwargs)
-                    dataset.append(Example.create(offline_trace_id="trace-abc"))
-                    return result
-
-                return wrapper
-
-            tracer.observe = observe
-            return tracer
-
-        def fake_post(**kwargs):
-            # by the time the run is created, the offline tracer has been
-            # flushed and its provider shut down
-            tracer.force_flush.assert_called_once()
-            tracer._tracer_provider.shutdown.assert_called_once()
-            return dict(PREPARED)
-
-        client.post_projects_test_runs.side_effect = fake_post
-
-        with patch(
-            "judgeval.trace.offline_tracer.OfflineTracer.create",
-            side_effect=fake_create,
-        ):
-            outcome = runner.run(CONFIG, agent_function=lambda input: input)
-
-        assert outcome.agent_offline_trace_ids == {"ex-1": "trace-abc"}
-        client.post_projects_test_runs.assert_called_once()
-
     def test_timeout_raises(self):
         runner, client = _make_runner()
         _stub_lifecycle(client, status="running")
         with pytest.raises(TimeoutError):
             runner.run(CONFIG, timeout_seconds=0)
-
-
-class TestRunAgentLoop:
-    def test_run_agent_wraps_with_offline_tracer(self):
-        runner, client = _make_runner()
-        client.api_key = "key"
-        client.organization_id = "org"
-        client.base_url = "http://localhost"
-
-        tracer = MagicMock()
-        captured_examples = []
-
-        def fake_create(**kwargs):
-            captured_examples.append(kwargs["dataset"])
-            dataset = kwargs["dataset"]
-
-            def observe(func, span_type=None):
-                def wrapper(**call_kwargs):
-                    result = func(**call_kwargs)
-                    dataset.append(
-                        Example.create(offline_trace_id=f"trace-{len(dataset)}")
-                    )
-                    return result
-
-                return wrapper
-
-            tracer.observe = observe
-            return tracer
-
-        examples = [
-            {"example_id": "ex-1", "data": {"input": "q1"}},
-            {"example_id": "ex-2", "data": {"input": "q2"}},
-        ]
-
-        seen = []
-
-        def agent(input):
-            seen.append(input)
-            return input
-
-        with patch(
-            "judgeval.trace.offline_tracer.OfflineTracer.create",
-            side_effect=fake_create,
-        ):
-            traces = runner.run_agent(agent, examples)
-
-        assert seen == ["q1", "q2"]
-        assert traces == {"ex-1": "trace-0", "ex-2": "trace-1"}
-        tracer.force_flush.assert_called_once()
-
-    def test_run_agent_continues_after_agent_error(self):
-        runner, client = _make_runner()
-        client.api_key = "key"
-        client.organization_id = "org"
-        client.base_url = "http://localhost"
-
-        tracer = MagicMock()
-
-        def fake_create(**kwargs):
-            tracer.observe = lambda func, span_type=None: func
-            return tracer
-
-        def agent(input):
-            if input == "q1":
-                raise RuntimeError("boom")
-            return input
-
-        examples = [
-            {"example_id": "ex-1", "data": {"input": "q1"}},
-            {"example_id": "ex-2", "data": {"input": "q2"}},
-        ]
-
-        with patch(
-            "judgeval.trace.offline_tracer.OfflineTracer.create",
-            side_effect=fake_create,
-        ):
-            traces = runner.run_agent(agent, examples)
-
-        assert traces == {}
-
-    def test_run_agent_restores_previous_active_tracer(self):
-        from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
-
-        runner, client = _make_runner()
-        client.api_key = "key"
-        client.organization_id = "org"
-        client.base_url = "http://localhost"
-
-        proxy = JudgmentTracerProvider.get_instance()
-        original = proxy.get_active_tracer()
-        previous = MagicMock()
-        proxy.set_active(previous)
-
-        tracer = MagicMock()
-
-        def fake_create(**kwargs):
-            assert kwargs["set_active"] is True
-            proxy.set_active(tracer)
-            tracer.observe = lambda func, span_type=None: func
-            return tracer
-
-        try:
-            with patch(
-                "judgeval.trace.offline_tracer.OfflineTracer.create",
-                side_effect=fake_create,
-            ):
-                runner.run_agent(
-                    lambda input: input,
-                    [{"example_id": "ex-1", "data": {"input": "q1"}}],
-                )
-            assert proxy.get_active_tracer() is previous
-            tracer._tracer_provider.shutdown.assert_called_once()
-
-            # restored even when the agent loop raises
-            with patch(
-                "judgeval.trace.offline_tracer.OfflineTracer.create",
-                side_effect=fake_create,
-            ):
-                with pytest.raises(TypeError, match="requires example field"):
-                    runner.run_agent(
-                        lambda input: input,
-                        [{"example_id": "ex-1", "data": {"other": 1}}],
-                    )
-            assert proxy.get_active_tracer() is previous
-        finally:
-            proxy.deregister(previous)
-            proxy.deregister(tracer)
-            proxy.restore_active(original)
-
-    def test_run_agent_signature_mismatch_raises(self):
-        runner, client = _make_runner()
-        client.api_key = "key"
-        client.organization_id = "org"
-        client.base_url = "http://localhost"
-
-        tracer = MagicMock()
-        tracer.observe = lambda func, span_type=None: func
-
-        def agent(question):
-            return question
-
-        with patch(
-            "judgeval.trace.offline_tracer.OfflineTracer.create",
-            return_value=tracer,
-        ):
-            with pytest.raises(TypeError, match="requires example field"):
-                runner.run_agent(
-                    agent, [{"example_id": "ex-1", "data": {"input": "q1"}}]
-                )
