@@ -111,3 +111,30 @@ def test_refuses_a_code_it_does_not_know(tmp_path: Path, claimed: list[dict]) ->
     )
 
     assert (result.exit_code, claimed) == (2, [])
+
+
+def test_does_not_spend_the_code_when_the_file_cannot_be_read(
+    tmp_path: Path, claimed: list[dict]
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.touch(mode=0o200)
+
+    result = CliRunner().invoke(
+        app, ["keys", "claim", "jpc_code", "--env-file", str(env_file)]
+    )
+
+    assert (result.exit_code, claimed) == (2, [])
+
+
+def test_warns_when_the_key_is_for_another_organization(
+    tmp_path: Path, claimed: list[dict]
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("JUDGMENT_ORG_ID=org-0\n")
+
+    result = CliRunner().invoke(
+        app, ["keys", "claim", "jpc_code", "--env-file", str(env_file)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "JUDGMENT_ORG_ID=org-0" in result.output

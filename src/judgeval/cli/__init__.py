@@ -105,7 +105,7 @@ def keys_claim(
     never appears in a terminal or a coding agent's context.
     """
     import httpx
-    from dotenv import set_key
+    from dotenv import get_key, set_key
 
     claim = _CLAIMS.get(code[:4])
     if claim is None:
@@ -129,11 +129,12 @@ def keys_claim(
     if ignored == 1:
         typer.echo(f"Error: git would commit {env_file}. Ignore it first.", err=True)
         raise typer.Exit(2)
-    # Before redeeming, so a file that cannot be written does not spend the code.
+    # Before redeeming, so a file that cannot be read and written does not spend
+    # the code.
     try:
-        os.close(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        os.close(os.open(env_file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600))
     except OSError as error:
-        typer.echo(f"Error: cannot write {env_file}: {error}", err=True)
+        typer.echo(f"Error: cannot read and write {env_file}: {error}", err=True)
         raise typer.Exit(2) from None
 
     try:
@@ -146,11 +147,18 @@ def keys_claim(
         raise typer.Exit(2)
     key = response.json()
 
+    replaced = get_key(env_file, "JUDGMENT_ORG_ID")
     set_key(env_file, variable, key["api_key"])
     set_key(env_file, "JUDGMENT_ORG_ID", key["organization_id"])
     typer.echo(
         f"Wrote {variable} and JUDGMENT_ORG_ID for key '{key['name']}' to {env_file}."
     )
+    if replaced and replaced != key["organization_id"]:
+        typer.echo(
+            f"Warning: {env_file} had JUDGMENT_ORG_ID={replaced}. "
+            "Other keys in it may belong to that organization.",
+            err=True,
+        )
 
 
 def _stdin_is_a_terminal() -> bool:
