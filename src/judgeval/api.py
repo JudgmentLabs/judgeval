@@ -1275,7 +1275,7 @@ class JudgmentApiClient(JudgmentSyncClient):
     ) -> EvaluateTracesResponse:
         """Evaluate stored traces (`POST /v1/projects/{projectId}/traces/evaluate`).
 
-        Deprecated: use preview_curation_run / start_curation_run to score a time window, including sessions and conversations.
+        Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations.
         """
         return self._request(
             "POST",
@@ -1292,7 +1292,7 @@ class JudgmentApiClient(JudgmentSyncClient):
     ) -> EvaluateAllTracesResponse:
         """Evaluate recent traces (`POST /v1/projects/{projectId}/traces/evaluate-all`).
 
-        Deprecated: use preview_curation_run / start_curation_run to score a time window, including sessions and conversations.
+        Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations.
         """
         return self._request(
             "POST",

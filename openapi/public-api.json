@@ -28250,7 +28250,7 @@
         "tags": ["V1"],
         "deprecated": true,
         "summary": "Evaluate stored traces",
-        "description": "Deprecated: use preview_curation_run / start_curation_run to score a time window, including sessions and conversations. Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
+        "description": "Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations. Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
         "x-mcp": {
           "tool": "evaluate_traces",
           "toolset": "traces"
@@ -28399,7 +28399,7 @@
         "tags": ["V1"],
         "deprecated": true,
         "summary": "Evaluate recent traces",
-        "description": "Deprecated: use preview_curation_run / start_curation_run to score a time window, including sessions and conversations. Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
+        "description": "Deprecated: use the curation-run endpoints (`POST /v1/projects/{projectId}/curation-runs/preview` and `POST /v1/projects/{projectId}/curation-runs`) to score a time window, including sessions and conversations. Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
         "x-mcp": {
           "tool": "evaluate_all_traces",
           "toolset": "traces"
