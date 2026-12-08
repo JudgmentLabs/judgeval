@@ -72,6 +72,72 @@ test_app.add_typer(
 )
 
 
+keys_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    rich_markup_mode=None,
+)
+
+app.add_typer(keys_app, name="keys", help="Manage ingest API keys")
+
+
+@keys_app.command("claim")
+def keys_claim(
+    code: str = typer.Argument(help="Claim code from the create_ingest_api_key tool"),
+    env_file: Path = typer.Option(
+        Path(".env"), "--env-file", help="The env file to write the key to"
+    ),
+):
+    """Swap a claim code for an ingest API key and write it to an env file.
+
+    Writes JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID, and prints only their names,
+    so the key never appears in a terminal or a coding agent's context.
+    """
+    import httpx
+    from dotenv import set_key
+
+    if env_file.is_symlink():
+        typer.echo(f"Error: {env_file} is a symlink. Pass the file itself.", err=True)
+        raise typer.Exit(2)
+    # Exit 1 means git would commit the file: it is tracked, or not ignored.
+    # Exit 128, or no git, means it is outside a repository.
+    try:
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "--", env_file.name],
+            cwd=env_file.resolve().parent,
+            capture_output=True,
+        ).returncode
+    except FileNotFoundError:
+        ignored = 128
+    if ignored == 1:
+        typer.echo(f"Error: git would commit {env_file}. Ignore it first.", err=True)
+        raise typer.Exit(2)
+    # Before redeeming, so a file that cannot be written does not spend the code.
+    try:
+        os.close(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    except OSError as error:
+        typer.echo(f"Error: cannot write {env_file}: {error}", err=True)
+        raise typer.Exit(2) from None
+
+    try:
+        response = httpx.post(
+            url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
+        )
+    except httpx.RequestError as error:
+        typer.echo(f"Error: could not reach Judgment: {error}", err=True)
+        raise typer.Exit(2) from None
+    if response.is_error:
+        typer.echo(f"Error: {response.status_code} {response.text}", err=True)
+        raise typer.Exit(2)
+    key = response.json()
+
+    set_key(env_file, "JUDGMENT_INGEST_KEY", key["api_key"])
+    set_key(env_file, "JUDGMENT_ORG_ID", key["organization_id"])
+    typer.echo(
+        f"Wrote JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID for key '{key['name']}' to {env_file}."
+    )
+
+
 def _stdin_is_a_terminal() -> bool:
     """False for a coding agent or CI, which must never be left waiting on a prompt."""
     return sys.stdin.isatty()
