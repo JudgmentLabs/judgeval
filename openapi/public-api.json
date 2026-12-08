@@ -9195,6 +9195,1389 @@
         }
       }
     },
+    "/v1/projects/{projectId}/eval-backfills": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Start an eval backfill",
+        "description": "Label a time window of traces, sessions or conversations with judges, then add the targets that meet each rule to its dataset. Without rules the run only scores. Runs asynchronously and spends Judgment Units on targets the judges have not scored; preview the run first.",
+        "x-mcp": {
+          "tool": "start_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "judge_ids": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Judges whose production versions label the window; all must score the same kind of target"
+                  },
+                  "window_start": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Inclusive ISO 8601 start of the window, with UTC offset"
+                  },
+                  "window_end": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Exclusive ISO 8601 end of the window, with UTC offset; no later than now"
+                  },
+                  "trace_filter": {
+                    "description": "Root-span conditions a trace must match; trace judges only",
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["and", "or"]
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "items": {}
+                      }
+                    },
+                    "required": ["kind", "conditions"]
+                  },
+                  "environments": {
+                    "default": [],
+                    "description": "Only targets in these environments are listed and scored; omit for every environment",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "apply_judge_scope": {
+                    "default": false,
+                    "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The most targets to label, newest first"
+                  },
+                  "rescore": {
+                    "description": "Score every target again, including ones the judges already scored; spends Judgment Units on all of them",
+                    "type": "boolean"
+                  },
+                  "rules": {
+                    "default": [],
+                    "description": "Each rule adds the targets whose scores meet all its conditions to its dataset, once. Without rules the run only scores the window",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "dataset": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "dataset_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                }
+                              },
+                              "required": ["dataset_id"]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "new_dataset_name": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["new_dataset_name"]
+                            }
+                          ],
+                          "description": "An existing dataset with one column of the target kind, or the name of a dataset to create with one"
+                        },
+                        "conditions": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                "description": "One of the run judges"
+                              },
+                              "when": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "any"
+                                      }
+                                    },
+                                    "required": ["kind"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "binary"
+                                      },
+                                      "value": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": ["kind", "value"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "categorical"
+                                      },
+                                      "values": {
+                                        "minItems": 1,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    },
+                                    "required": ["kind", "values"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "numeric"
+                                      },
+                                      "operator": {
+                                        "type": "string",
+                                        "enum": ["lt", "lte", "eq", "gte", "gt"]
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      }
+                                    },
+                                    "required": ["kind", "operator", "value"]
+                                  }
+                                ],
+                                "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                              }
+                            },
+                            "required": ["judge_id", "when"]
+                          },
+                          "description": "Conditions a target must meet, all of them"
+                        }
+                      },
+                      "required": ["dataset", "conditions"]
+                    }
+                  }
+                },
+                "required": [
+                  "judge_ids",
+                  "window_start",
+                  "window_end",
+                  "max_targets"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "queued",
+                            "labelling",
+                            "curating",
+                            "completed",
+                            "failed",
+                            "cancelled"
+                          ]
+                        },
+                        "target_kind": {
+                          "type": "string",
+                          "enum": ["trace", "session", "conversation"],
+                          "description": "What every judge of the run scores"
+                        },
+                        "judges": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string"
+                              },
+                              "judge_name": {
+                                "type": "string"
+                              },
+                              "major_version": {
+                                "type": "number"
+                              },
+                              "minor_version": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "judge_id",
+                              "judge_name",
+                              "major_version",
+                              "minor_version"
+                            ]
+                          }
+                        },
+                        "window_start": {
+                          "type": "string"
+                        },
+                        "window_end": {
+                          "type": "string"
+                        },
+                        "trace_filter": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": ["and", "or"]
+                                },
+                                "conditions": {
+                                  "type": "array",
+                                  "items": {}
+                                }
+                              },
+                              "required": ["kind", "conditions"]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "environments": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Environments the run lists targets from; empty for every one"
+                        },
+                        "apply_judge_scope": {
+                          "type": "boolean",
+                          "description": "Whether each judge scores only targets in its online scope"
+                        },
+                        "max_targets": {
+                          "type": "number"
+                        },
+                        "counts": {
+                          "type": "object",
+                          "properties": {
+                            "selected": {
+                              "type": "number",
+                              "description": "Targets in the run"
+                            },
+                            "already_scored": {
+                              "type": "number",
+                              "description": "Judge and target pairs reused from existing scores"
+                            },
+                            "enqueued": {
+                              "type": "number",
+                              "description": "Judge and target pairs queued for scoring"
+                            },
+                            "scored": {
+                              "type": "number",
+                              "description": "Queued pairs that completed"
+                            },
+                            "failed": {
+                              "type": "number",
+                              "description": "Queued pairs that errored or were cancelled"
+                            }
+                          },
+                          "required": [
+                            "selected",
+                            "already_scored",
+                            "enqueued",
+                            "scored",
+                            "failed"
+                          ]
+                        },
+                        "rules": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "conditions": {
+                                "minItems": 1,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "judge_id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                      "description": "One of the run judges"
+                                    },
+                                    "when": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "any"
+                                            }
+                                          },
+                                          "required": ["kind"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "binary"
+                                            },
+                                            "value": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": ["kind", "value"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "categorical"
+                                            },
+                                            "values": {
+                                              "minItems": 1,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              }
+                                            }
+                                          },
+                                          "required": ["kind", "values"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "numeric"
+                                            },
+                                            "operator": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lt",
+                                                "lte",
+                                                "eq",
+                                                "gte",
+                                                "gt"
+                                              ]
+                                            },
+                                            "value": {
+                                              "type": "number"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "operator",
+                                            "value"
+                                          ]
+                                        }
+                                      ],
+                                      "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                    }
+                                  },
+                                  "required": ["judge_id", "when"]
+                                },
+                                "description": "Conditions a target must meet, all of them"
+                              }
+                            },
+                            "required": ["dataset_id", "conditions"]
+                          }
+                        },
+                        "rule_results": {
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "dataset_id": {
+                                    "type": "string"
+                                  },
+                                  "matched": {
+                                    "type": "number",
+                                    "description": "Targets that met every condition"
+                                  },
+                                  "added": {
+                                    "type": "number",
+                                    "description": "Matched targets the dataset did not already hold"
+                                  }
+                                },
+                                "required": ["dataset_id", "matched", "added"]
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Null until curating ends"
+                        },
+                        "error": {
+                          "type": ["string", "null"]
+                        },
+                        "created_at": {
+                          "type": "string"
+                        },
+                        "completed_at": {
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status",
+                        "target_kind",
+                        "judges",
+                        "window_start",
+                        "window_end",
+                        "trace_filter",
+                        "environments",
+                        "apply_judge_scope",
+                        "max_targets",
+                        "counts",
+                        "rules",
+                        "rule_results",
+                        "error",
+                        "created_at",
+                        "completed_at"
+                      ]
+                    },
+                    "preview": {
+                      "type": "object",
+                      "properties": {
+                        "target_kind": {
+                          "type": "string",
+                          "enum": ["trace", "session", "conversation"],
+                          "description": "What every judge of the run scores"
+                        },
+                        "target_count": {
+                          "type": "number",
+                          "description": "Targets the run will label, at most max_targets. With apply_judge_scope it counts the judges' environment filters but not their run conditions, so it is an upper bound"
+                        },
+                        "more_in_window": {
+                          "type": "boolean",
+                          "description": "Whether the window holds more targets than max_targets"
+                        },
+                        "judges": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string"
+                              },
+                              "judge_name": {
+                                "type": "string"
+                              },
+                              "estimated_judgment_units": {
+                                "description": "Upper bound; null when the judge has no recent runs. With apply_judge_scope it counts the judge's environment filter but not its run conditions",
+                                "type": ["number", "null"]
+                              }
+                            },
+                            "required": [
+                              "judge_id",
+                              "judge_name",
+                              "estimated_judgment_units"
+                            ]
+                          }
+                        },
+                        "estimated_judgment_units": {
+                          "description": "Upper bound assuming no existing scores are reused; null when any judge is unknown",
+                          "type": ["number", "null"]
+                        }
+                      },
+                      "required": [
+                        "target_kind",
+                        "target_count",
+                        "more_in_window",
+                        "judges",
+                        "estimated_judgment_units"
+                      ]
+                    }
+                  },
+                  "required": ["run", "preview"]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfills",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/{runId}": {
+      "get": {
+        "tags": ["V1"],
+        "summary": "Get an eval backfill",
+        "description": "Read an eval backfill: its status, labelling counts and, once curating ends, how many targets each rule matched and added to its dataset.",
+        "x-mcp": {
+          "tool": "get_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "example": "YOUR_RUN_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "labelling",
+                        "curating",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "major_version": {
+                            "type": "number"
+                          },
+                          "minor_version": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "major_version",
+                          "minor_version"
+                        ]
+                      }
+                    },
+                    "window_start": {
+                      "type": "string"
+                    },
+                    "window_end": {
+                      "type": "string"
+                    },
+                    "trace_filter": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["and", "or"]
+                            },
+                            "conditions": {
+                              "type": "array",
+                              "items": {}
+                            }
+                          },
+                          "required": ["kind", "conditions"]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "environments": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Environments the run lists targets from; empty for every one"
+                    },
+                    "apply_judge_scope": {
+                      "type": "boolean",
+                      "description": "Whether each judge scores only targets in its online scope"
+                    },
+                    "max_targets": {
+                      "type": "number"
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "selected": {
+                          "type": "number",
+                          "description": "Targets in the run"
+                        },
+                        "already_scored": {
+                          "type": "number",
+                          "description": "Judge and target pairs reused from existing scores"
+                        },
+                        "enqueued": {
+                          "type": "number",
+                          "description": "Judge and target pairs queued for scoring"
+                        },
+                        "scored": {
+                          "type": "number",
+                          "description": "Queued pairs that completed"
+                        },
+                        "failed": {
+                          "type": "number",
+                          "description": "Queued pairs that errored or were cancelled"
+                        }
+                      },
+                      "required": [
+                        "selected",
+                        "already_scored",
+                        "enqueued",
+                        "scored",
+                        "failed"
+                      ]
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "dataset_id": {
+                            "type": "string"
+                          },
+                          "conditions": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "judge_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                  "description": "One of the run judges"
+                                },
+                                "when": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "any"
+                                        }
+                                      },
+                                      "required": ["kind"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "binary"
+                                        },
+                                        "value": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": ["kind", "value"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "categorical"
+                                        },
+                                        "values": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": ["kind", "values"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "numeric"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lt",
+                                            "lte",
+                                            "eq",
+                                            "gte",
+                                            "gt"
+                                          ]
+                                        },
+                                        "value": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["kind", "operator", "value"]
+                                    }
+                                  ],
+                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                }
+                              },
+                              "required": ["judge_id", "when"]
+                            },
+                            "description": "Conditions a target must meet, all of them"
+                          }
+                        },
+                        "required": ["dataset_id", "conditions"]
+                      }
+                    },
+                    "rule_results": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "matched": {
+                                "type": "number",
+                                "description": "Targets that met every condition"
+                              },
+                              "added": {
+                                "type": "number",
+                                "description": "Matched targets the dataset did not already hold"
+                              }
+                            },
+                            "required": ["dataset_id", "matched", "added"]
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Null until curating ends"
+                    },
+                    "error": {
+                      "type": ["string", "null"]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "completed_at": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "target_kind",
+                    "judges",
+                    "window_start",
+                    "window_end",
+                    "trace_filter",
+                    "environments",
+                    "apply_judge_scope",
+                    "max_targets",
+                    "counts",
+                    "rules",
+                    "rule_results",
+                    "error",
+                    "created_at",
+                    "completed_at"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1ProjectsByProjectIdEval-backfillsByRunId",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/{runId}/cancel": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Cancel an eval backfill",
+        "description": "Stop an eval backfill. Evaluations that have not started are skipped; ones already scoring finish and are reused by a later run. Dataset rows already added stay. Its counts are as of the cancel. Poll get_eval_backfill for the final status.",
+        "x-mcp": {
+          "tool": "cancel_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "example": "YOUR_RUN_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "labelling",
+                        "curating",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "major_version": {
+                            "type": "number"
+                          },
+                          "minor_version": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "major_version",
+                          "minor_version"
+                        ]
+                      }
+                    },
+                    "window_start": {
+                      "type": "string"
+                    },
+                    "window_end": {
+                      "type": "string"
+                    },
+                    "trace_filter": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["and", "or"]
+                            },
+                            "conditions": {
+                              "type": "array",
+                              "items": {}
+                            }
+                          },
+                          "required": ["kind", "conditions"]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "environments": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Environments the run lists targets from; empty for every one"
+                    },
+                    "apply_judge_scope": {
+                      "type": "boolean",
+                      "description": "Whether each judge scores only targets in its online scope"
+                    },
+                    "max_targets": {
+                      "type": "number"
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "selected": {
+                          "type": "number",
+                          "description": "Targets in the run"
+                        },
+                        "already_scored": {
+                          "type": "number",
+                          "description": "Judge and target pairs reused from existing scores"
+                        },
+                        "enqueued": {
+                          "type": "number",
+                          "description": "Judge and target pairs queued for scoring"
+                        },
+                        "scored": {
+                          "type": "number",
+                          "description": "Queued pairs that completed"
+                        },
+                        "failed": {
+                          "type": "number",
+                          "description": "Queued pairs that errored or were cancelled"
+                        }
+                      },
+                      "required": [
+                        "selected",
+                        "already_scored",
+                        "enqueued",
+                        "scored",
+                        "failed"
+                      ]
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "dataset_id": {
+                            "type": "string"
+                          },
+                          "conditions": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "judge_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                  "description": "One of the run judges"
+                                },
+                                "when": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "any"
+                                        }
+                                      },
+                                      "required": ["kind"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "binary"
+                                        },
+                                        "value": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": ["kind", "value"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "categorical"
+                                        },
+                                        "values": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": ["kind", "values"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "numeric"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lt",
+                                            "lte",
+                                            "eq",
+                                            "gte",
+                                            "gt"
+                                          ]
+                                        },
+                                        "value": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["kind", "operator", "value"]
+                                    }
+                                  ],
+                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                }
+                              },
+                              "required": ["judge_id", "when"]
+                            },
+                            "description": "Conditions a target must meet, all of them"
+                          }
+                        },
+                        "required": ["dataset_id", "conditions"]
+                      }
+                    },
+                    "rule_results": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "matched": {
+                                "type": "number",
+                                "description": "Targets that met every condition"
+                              },
+                              "added": {
+                                "type": "number",
+                                "description": "Matched targets the dataset did not already hold"
+                              }
+                            },
+                            "required": ["dataset_id", "matched", "added"]
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Null until curating ends"
+                    },
+                    "error": {
+                      "type": ["string", "null"]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "completed_at": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "target_kind",
+                    "judges",
+                    "window_start",
+                    "window_end",
+                    "trace_filter",
+                    "environments",
+                    "apply_judge_scope",
+                    "max_targets",
+                    "counts",
+                    "rules",
+                    "rule_results",
+                    "error",
+                    "created_at",
+                    "completed_at"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfillsByRunIdCancel",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/preview": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Preview an eval backfill",
+        "description": "Count the targets an eval backfill would label and estimate its Judgment Units, without starting it. Pass the same environments and apply_judge_scope as the run. With apply_judge_scope, the count includes the judges' environment filters but not their run conditions, so it is an upper bound. Show this to the user before start_eval_backfill.",
+        "x-mcp": {
+          "tool": "preview_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "judge_ids": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Judges whose production versions label the window; all must score the same kind of target"
+                  },
+                  "window_start": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Inclusive ISO 8601 start of the window, with UTC offset"
+                  },
+                  "window_end": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Exclusive ISO 8601 end of the window, with UTC offset; no later than now"
+                  },
+                  "trace_filter": {
+                    "description": "Root-span conditions a trace must match; trace judges only",
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["and", "or"]
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "items": {}
+                      }
+                    },
+                    "required": ["kind", "conditions"]
+                  },
+                  "environments": {
+                    "default": [],
+                    "description": "Only targets in these environments are listed and scored; omit for every environment",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "apply_judge_scope": {
+                    "default": false,
+                    "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The most targets to label, newest first"
+                  }
+                },
+                "required": [
+                  "judge_ids",
+                  "window_start",
+                  "window_end",
+                  "max_targets"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "target_count": {
+                      "type": "number",
+                      "description": "Targets the run will label, at most max_targets. With apply_judge_scope it counts the judges' environment filters but not their run conditions, so it is an upper bound"
+                    },
+                    "more_in_window": {
+                      "type": "boolean",
+                      "description": "Whether the window holds more targets than max_targets"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "estimated_judgment_units": {
+                            "description": "Upper bound; null when the judge has no recent runs. With apply_judge_scope it counts the judge's environment filter but not its run conditions",
+                            "type": ["number", "null"]
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "estimated_judgment_units"
+                        ]
+                      }
+                    },
+                    "estimated_judgment_units": {
+                      "description": "Upper bound assuming no existing scores are reused; null when any judge is unknown",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": [
+                    "target_kind",
+                    "target_count",
+                    "more_in_window",
+                    "judges",
+                    "estimated_judgment_units"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfillsPreview",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/eval-queue/examples": {
       "post": {
         "tags": ["V1"],
@@ -28248,8 +29631,9 @@
     "/v1/projects/{projectId}/traces/evaluate": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate stored traces",
-        "description": "Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
+        "description": "Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations. Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
         "x-mcp": {
           "tool": "evaluate_traces",
           "toolset": "traces"
@@ -28396,8 +29780,9 @@
     "/v1/projects/{projectId}/traces/evaluate-all": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate recent traces",
-        "description": "Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
+        "description": "Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations. Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. A judge skips traces its current version already scored unless rescore is true. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
         "x-mcp": {
           "tool": "evaluate_all_traces",
           "toolset": "traces"
