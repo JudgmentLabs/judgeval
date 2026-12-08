@@ -72,6 +72,55 @@ test_app.add_typer(
 )
 
 
+keys_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    rich_markup_mode=None,
+)
+
+app.add_typer(keys_app, name="keys", help="Manage ingest API keys")
+
+
+@keys_app.command("claim")
+def keys_claim(
+    code: str = typer.Argument(help="Claim code from the create_ingest_api_key tool"),
+    env_file: Path = typer.Option(Path(".env"), "--env-file"),
+):
+    """Swap a claim code for an ingest API key and write it to an env file.
+
+    Writes JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID, and prints only their names,
+    so the key never appears in a terminal or a coding agent's context.
+    """
+    import httpx
+    from dotenv import set_key
+
+    # Exit 1 means git would commit the file: it is tracked, or not ignored.
+    # Exit 128 means it is outside a repository.
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", env_file.name],
+        cwd=env_file.resolve().parent,
+        capture_output=True,
+    )
+    if ignored.returncode == 1:
+        typer.echo(f"Error: add {env_file} to .gitignore first.", err=True)
+        raise typer.Exit(2)
+
+    response = httpx.post(
+        url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
+    )
+    if response.is_error:
+        typer.echo(f"Error: {response.status_code} {response.text}", err=True)
+        raise typer.Exit(2)
+    key = response.json()
+
+    env_file.touch(mode=0o600, exist_ok=True)
+    set_key(env_file, "JUDGMENT_INGEST_KEY", key["api_key"])
+    set_key(env_file, "JUDGMENT_ORG_ID", key["organization_id"])
+    typer.echo(
+        f"Wrote JUDGMENT_INGEST_KEY and JUDGMENT_ORG_ID for key '{key['name']}' to {env_file}."
+    )
+
+
 def _stdin_is_a_terminal() -> bool:
     """False for a coding agent or CI, which must never be left waiting on a prompt."""
     return sys.stdin.isatty()
