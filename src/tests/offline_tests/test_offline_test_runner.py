@@ -31,28 +31,6 @@ VERSIONS = {
     ]
 }
 
-PAGE = {
-    "dataset": {"dataset_id": "d1", "name": "golden"},
-    "entries": [
-        {
-            "item": {
-                "id": "item-1",
-                "version_added": 1,
-                "example_id": "ex-1",
-                "created_at": "2026-01-02",
-            },
-            "example": {
-                "example_id": "ex-1",
-                "data": {"input": "q1"},
-                "offline_trace_id": None,
-                "metadata": {},
-                "created_at": "2026-01-01",
-            },
-        },
-    ],
-    "metadata": {"hasMore": False, "nextCursor": None},
-}
-
 PREPARED = {
     "test_run": {"id": "run-1", "status": "running"},
     "dataset": {"dataset_id": "d1", "name": "golden"},
@@ -163,9 +141,6 @@ def _stub_lifecycle(client, status="completed"):
     client.get_projects_datasets_by_dataset_identifier_versions.return_value = (
         json.loads(json.dumps(VERSIONS))
     )
-    client.get_projects_datasets_by_dataset_identifier_page.return_value = json.loads(
-        json.dumps(PAGE)
-    )
     client.post_projects_test_runs.return_value = dict(PREPARED)
     client.get_projects_test_runs_by_test_run_id.return_value = {
         "test_run": {"id": "run-1", "status": status},
@@ -247,139 +222,6 @@ class TestDatasetResolution:
         }
         with pytest.raises(ValueError, match="no versions"):
             runner.resolve_dataset_version(CONFIG)
-
-    def test_fetch_examples_single_page(self):
-        runner, client = _make_runner()
-        client.get_projects_datasets_by_dataset_identifier_page.return_value = (
-            json.loads(json.dumps(PAGE))
-        )
-        examples = runner.fetch_examples(CONFIG, 1)
-        assert examples == [
-            {
-                "example_id": "ex-1",
-                "created_at": "2026-01-01",
-                "data": {"input": "q1"},
-                "offline_trace_id": None,
-            }
-        ]
-        kwargs = (
-            client.get_projects_datasets_by_dataset_identifier_page.call_args.kwargs
-        )
-        assert kwargs["version"] == "1"
-        assert kwargs["cursor_created_at"] is None
-
-    def test_fetch_examples_offline_trace_id_propagated(self):
-        """An example carrying an offline_trace_id is forwarded to callers."""
-        runner, client = _make_runner()
-        client.get_projects_datasets_by_dataset_identifier_page.return_value = {
-            "dataset": {"dataset_id": "d1", "name": "golden"},
-            "entries": [
-                {
-                    "item": {
-                        "id": "item-1",
-                        "version_added": 1,
-                        "example_id": "ex-1",
-                        "created_at": "2026-01-02",
-                    },
-                    "example": {
-                        "example_id": "ex-1",
-                        "data": {"input": "q1"},
-                        "offline_trace_id": "trace-abc",
-                        "metadata": {},
-                        "created_at": "2026-01-01",
-                    },
-                }
-            ],
-            "metadata": {"hasMore": False, "nextCursor": None},
-        }
-        examples = runner.fetch_examples(CONFIG, 1)
-        assert examples[0]["offline_trace_id"] == "trace-abc"
-        assert examples[0]["example_id"] == "ex-1"
-        assert examples[0]["data"] == {"input": "q1"}
-
-    def test_fetch_examples_paginates_with_cursor(self):
-        runner, client = _make_runner()
-
-        def _make_entry(example_id, created_at, data):
-            return {
-                "item": {
-                    "id": f"item-{example_id}",
-                    "version_added": 1,
-                    "example_id": example_id,
-                    "created_at": "item-ts",
-                },
-                "example": {
-                    "example_id": example_id,
-                    "data": data,
-                    "offline_trace_id": None,
-                    "metadata": {},
-                    "created_at": created_at,
-                },
-            }
-
-        page_1 = {
-            "entries": [
-                _make_entry("ex-1", "t1", {"input": "q1"}),
-                _make_entry("ex-2", "t2", {"input": "q2"}),
-            ],
-            "metadata": {
-                "hasMore": True,
-                "nextCursor": {"created_at": "t2", "example_id": "ex-2"},
-            },
-        }
-        page_2 = {
-            "entries": [
-                _make_entry("ex-3", "t3", {"input": "q3"}),
-            ],
-            "metadata": {"hasMore": False, "nextCursor": None},
-        }
-        client.get_projects_datasets_by_dataset_identifier_page.side_effect = [
-            page_1,
-            page_2,
-        ]
-        examples = runner.fetch_examples(CONFIG, 1)
-        assert [e["example_id"] for e in examples] == ["ex-1", "ex-2", "ex-3"]
-        second_call = (
-            client.get_projects_datasets_by_dataset_identifier_page.call_args_list[
-                1
-            ].kwargs
-        )
-        # cursor params must come from metadata.nextCursor, not the last entry
-        assert second_call["cursor_created_at"] == "t2"
-        assert second_call["cursor_example_id"] == "ex-2"
-
-    def test_fetch_examples_parses_string_data(self):
-        runner, client = _make_runner()
-        client.get_projects_datasets_by_dataset_identifier_page.return_value = {
-            "entries": [
-                {
-                    "item": {
-                        "id": "item-1",
-                        "version_added": 1,
-                        "example_id": "ex-1",
-                        "created_at": "item-ts",
-                    },
-                    "example": {
-                        "example_id": "ex-1",
-                        "data": json.dumps({"input": "q1"}),
-                        "offline_trace_id": None,
-                        "metadata": {},
-                        "created_at": "t1",
-                    },
-                }
-            ],
-            "metadata": {"hasMore": False, "nextCursor": None},
-        }
-        examples = runner.fetch_examples(CONFIG, 1)
-        assert examples[0]["data"] == {"input": "q1"}
-
-    def test_fetch_examples_maps_api_error(self):
-        runner, client = _make_runner()
-        client.get_projects_datasets_by_dataset_identifier_page.side_effect = (
-            JudgmentAPIError(422, "Version 9 does not exist", None)
-        )
-        with pytest.raises(JudgmentValidationError):
-            runner.fetch_examples(CONFIG, 9)
 
 
 class TestFetchItems:

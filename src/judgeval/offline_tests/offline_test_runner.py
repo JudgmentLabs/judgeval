@@ -43,7 +43,6 @@ class JudgeVersionPin(TypedDict, total=False):
 
 
 TERMINAL_STATUSES = frozenset({"completed", "error", "cancelled"})
-EXAMPLES_PAGE_SIZE = 100
 # Server default and maximum page size for test-run items reads.
 ITEMS_PAGE_SIZE = 200
 
@@ -120,9 +119,9 @@ class OfflineTestRunner:
     Used by `client.offline_tests.run()` -- you don't instantiate it
     directly. The lifecycle is:
 
-    1. Resolve the dataset version under test and fetch its examples.
+    1. Resolve the dataset version under test.
     2. `POST test-runs` -- creates the run pinned to the dataset version
-       fetched in step 1, queuing server-side judge evaluation of each
+       resolved in step 1, queuing server-side judge evaluation of each
        example's existing trace.
     3. Wait for the run to reach a terminal status and fetch per-example
        results.
@@ -157,9 +156,7 @@ class OfflineTestRunner:
         Returns the raw version entry (`version_id`, `version_number`,
         ...) for the requested version -- a version number (int), a
         version ID (str), or the latest version when `dataset_version`
-        is None. The resolved version is the one whose examples are
-        fetched *and* the one pinned at run creation, so the two always
-        match.
+        is None. The resolved version is the one pinned at run creation.
 
         Raises:
             ValueError: If the dataset has no versions or no version
@@ -201,91 +198,6 @@ class OfflineTestRunner:
             f"Dataset version {dataset_version!r} does not exist for the "
             f"dataset of test config '{test_config.name}'"
         )
-
-    def fetch_examples(
-        self,
-        test_config: TestConfig,
-        version_number: int,
-    ) -> List[Dict[str, Any]]:
-        """Fetch every example of one dataset version.
-
-        Pages through the dataset's ``/page`` endpoint, which returns:
-
-        ```json
-        {
-          "dataset": {...},
-          "entries": [
-            {
-              "item":    {"id": "...", "version_added": 1, "example_id": "...", "created_at": "<item ts>", ...},
-              "example": {"example_id": "...", "data": {...}, "offline_trace_id": "...|null", "metadata": {...}, "created_at": "<example ts>"}
-            }
-          ],
-          "metadata": {"hasMore": true|false, "nextCursor": {"created_at": "...", "example_id": "..."} | null}
-        }
-        ```
-
-        Returns a list of dicts with keys ``example_id``, ``data`` (always a
-        ``dict``), ``offline_trace_id``, and ``created_at`` drawn from the
-        nested ``example`` object.  Pagination uses ``metadata.nextCursor``
-        verbatim; the cursor is never derived from individual entries.
-        """
-        examples: List[Dict[str, Any]] = []
-        cursor_created_at: Optional[str] = None
-        cursor_example_id: Optional[str] = None
-        page_count = 0
-        max_pages = 10_000
-
-        while True:
-            if page_count >= max_pages:
-                raise RuntimeError(
-                    f"fetch_examples exceeded {max_pages} pages for dataset of "
-                    f"test config '{test_config.name}'; aborting to prevent runaway loop"
-                )
-            try:
-                page = self._client.get_projects_datasets_by_dataset_identifier_page(
-                    project_id=self._project_id,
-                    dataset_identifier=test_config.dataset_id,
-                    version=str(version_number),
-                    limit=str(EXAMPLES_PAGE_SIZE),
-                    cursor_created_at=cursor_created_at,
-                    cursor_example_id=cursor_example_id,
-                )
-            except JudgmentAPIError as e:
-                raise map_judgment_api_error(
-                    e,
-                    f"Failed to fetch examples for dataset of test config "
-                    f"'{test_config.name}': {e.detail}",
-                ) from e
-            page_count += 1
-
-            entries = [e for e in page.get("entries") or [] if isinstance(e, dict)]
-            for entry in entries:
-                example = entry["example"]
-                data = example.get("data")
-                if isinstance(data, str):
-                    try:
-                        data = orjson.loads(data)
-                    except orjson.JSONDecodeError:
-                        data = None
-                examples.append(
-                    {
-                        "example_id": example.get("example_id"),
-                        "data": data if isinstance(data, dict) else {},
-                        "offline_trace_id": example.get("offline_trace_id"),
-                        "created_at": example.get("created_at"),
-                    }
-                )
-
-            metadata = page.get("metadata") or {}
-            has_more = metadata.get("hasMore")
-            next_cursor = metadata.get("nextCursor")
-            if not has_more or not next_cursor:
-                break
-
-            cursor_created_at = str(next_cursor["created_at"])
-            cursor_example_id = str(next_cursor["example_id"])
-
-        return examples
 
     def create_test_run(
         self,
@@ -609,14 +521,14 @@ class OfflineTestRunner:
 
         version = self.resolve_dataset_version(test_config, dataset_version)
         version_number = int(version.get("version_number") or 0)
-        examples = self.fetch_examples(test_config, version_number)
+        example_count = int(version.get("item_count") or 0)
 
         console.print(
             f"[dim]Dataset version:[/dim] {version_number} | "
-            f"[dim]Examples:[/dim] {len(examples)}"
+            f"[dim]Examples:[/dim] {example_count}"
         )
 
-        # Pin the run to the exact version the examples were fetched from.
+        # Pin the run to the exact version resolved above.
         pinned_version: int | str = (
             dataset_version if isinstance(dataset_version, str) else version_number
         )
@@ -639,7 +551,7 @@ class OfflineTestRunner:
 
             console.print(f"[dim]Run:[/dim] {test_run_id}")
             judgeval_logger.info(
-                f"Created test run {test_run_id} over {len(examples)} examples"
+                f"Created test run {test_run_id} over {example_count} examples"
             )
 
             status = self.wait_for_completion(test_run_id, timeout_seconds, progress)
