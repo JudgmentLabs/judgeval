@@ -73,4 +73,14 @@ def test_does_not_spend_the_code_when_the_file_cannot_be_written(
         ["keys", "claim", "jkc_code", "--env-file", str(tmp_path / "missing" / ".env")],
     )
 
-    assert (result.exit_code != 0, claimed) == (True, [])
+    assert (result.exit_code, claimed) == (2, [])
+
+
+def test_does_not_spend_the_code_on_a_directory(
+    tmp_path: Path, claimed: list[dict]
+) -> None:
+    result = CliRunner().invoke(
+        app, ["keys", "claim", "jkc_code", "--env-file", str(tmp_path)]
+    )
+
+    assert (result.exit_code, claimed) == (2, [])

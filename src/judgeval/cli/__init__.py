@@ -103,7 +103,7 @@ def keys_claim(
     # Exit 128, or no git, means it is outside a repository.
     try:
         ignored = subprocess.run(
-            ["git", "check-ignore", "-q", env_file.name],
+            ["git", "check-ignore", "-q", "--", env_file.name],
             cwd=env_file.resolve().parent,
             capture_output=True,
         ).returncode
@@ -113,11 +113,19 @@ def keys_claim(
         typer.echo(f"Error: git would commit {env_file}. Ignore it first.", err=True)
         raise typer.Exit(2)
     # Before redeeming, so a file that cannot be written does not spend the code.
-    env_file.touch(mode=0o600, exist_ok=True)
+    try:
+        os.close(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    except OSError as error:
+        typer.echo(f"Error: cannot write {env_file}: {error}", err=True)
+        raise typer.Exit(2) from None
 
-    response = httpx.post(
-        url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
-    )
+    try:
+        response = httpx.post(
+            url_for("/v1/ingest-api-keys/claim"), json={"code": code}, timeout=30
+        )
+    except httpx.RequestError as error:
+        typer.echo(f"Error: could not reach Judgment: {error}", err=True)
+        raise typer.Exit(2) from None
     if response.is_error:
         typer.echo(f"Error: {response.status_code} {response.text}", err=True)
         raise typer.Exit(2)
