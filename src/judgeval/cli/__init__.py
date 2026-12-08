@@ -78,7 +78,7 @@ keys_app = typer.Typer(
     rich_markup_mode=None,
 )
 
-app.add_typer(keys_app, name="keys", help="Manage ingest API keys")
+app.add_typer(keys_app, name="keys", help="Write API keys to an env file")
 
 
 # By the claim code's prefix: the route that redeems it, and the variable its
@@ -109,9 +109,7 @@ def keys_claim(
 
     claim = _CLAIMS.get(code[:4])
     if claim is None:
-        typer.echo(
-            "Error: not a claim code this version knows. Upgrade judgeval.", err=True
-        )
+        typer.echo("Error: not a claim code. One starts with jkc_ or jpc_.", err=True)
         raise typer.Exit(2)
     route, variable = claim
 
