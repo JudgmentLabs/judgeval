@@ -1273,7 +1273,10 @@ class JudgmentApiClient(JudgmentSyncClient):
     def evaluate_traces(
         self, project_id: str, payload: EvaluateTracesRequest
     ) -> EvaluateTracesResponse:
-        """Evaluate stored traces (`POST /v1/projects/{projectId}/traces/evaluate`)."""
+        """Evaluate stored traces (`POST /v1/projects/{projectId}/traces/evaluate`).
+
+        Deprecated: use preview_curation_run / start_curation_run, which also scores sessions and conversations.
+        """
         return self._request(
             "POST",
             url_for(
@@ -1287,7 +1290,10 @@ class JudgmentApiClient(JudgmentSyncClient):
     def evaluate_all_traces(
         self, project_id: str, payload: EvaluateAllTracesRequest
     ) -> EvaluateAllTracesResponse:
-        """Evaluate recent traces (`POST /v1/projects/{projectId}/traces/evaluate-all`)."""
+        """Evaluate recent traces (`POST /v1/projects/{projectId}/traces/evaluate-all`).
+
+        Deprecated: use preview_curation_run / start_curation_run, which also scores sessions and conversations.
+        """
         return self._request(
             "POST",
             url_for(

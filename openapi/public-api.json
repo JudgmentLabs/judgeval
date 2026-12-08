@@ -28248,8 +28248,9 @@
     "/v1/projects/{projectId}/traces/evaluate": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate stored traces",
-        "description": "Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
+        "description": "Deprecated: use preview_curation_run / start_curation_run, which also scores sessions and conversations. Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
         "x-mcp": {
           "tool": "evaluate_traces",
           "toolset": "traces"
@@ -28396,8 +28397,9 @@
     "/v1/projects/{projectId}/traces/evaluate-all": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate recent traces",
-        "description": "Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
+        "description": "Deprecated: use preview_curation_run / start_curation_run, which also scores sessions and conversations. Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
         "x-mcp": {
           "tool": "evaluate_all_traces",
           "toolset": "traces"
