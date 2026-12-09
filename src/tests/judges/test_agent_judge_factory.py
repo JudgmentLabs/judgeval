@@ -186,6 +186,31 @@ class TestAgentJudgeFactoryCreate:
 
 
 class TestAgentJudgeFactoryUpdate:
+    def test_update_keeps_the_source_versions_model_profile(self):
+        on_profile = _judge_detail(
+            definition={**DEFINITION, "runtime_profile_id": "gpt-5.2-high"}
+        )
+        factory, client = _make_factory(lookups=[on_profile, on_profile])
+        factory.update(judge_id="judge-1", prompt="Updated.")
+        assert _patch_body(client)["update"]["newVersion"]["config"] == {
+            "prompt": "Updated.",
+            "description": None,
+            "runtimeProfileId": "gpt-5.2-high",
+            "minScore": 0,
+            "maxScore": 1,
+        }
+
+    def test_update_sends_the_reasoning_level_asked_for(self):
+        factory, client = _make_factory()
+        factory.update(judge_id="judge-1", prompt="Updated.", reasoning_level="high")
+        assert _patch_body(client)["update"]["newVersion"]["config"] == {
+            "prompt": "Updated.",
+            "description": None,
+            "reasoningLevel": "high",
+            "minScore": 0,
+            "maxScore": 1,
+        }
+
     def test_update_writes_complete_version_bumped_from_latest(self):
         factory, client = _make_factory()
         factory.update(judge_id="judge-1", prompt="Updated.")

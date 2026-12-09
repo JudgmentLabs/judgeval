@@ -324,6 +324,17 @@
             "const": "reasoning"
           },
           "text": {
+            "type": "string",
+            "description": "The reasoning as the provider showed it, often a summary"
+          },
+          "id": {
+            "description": "The provider's ID for the reasoning, such as OpenAI's rs_ ID",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "encrypted_content": {
+            "description": "The provider's encrypted reasoning, sent back unchanged so the model can continue from it: OpenAI's encrypted_content or Anthropic's thinking signature",
             "type": "string"
           }
         },
@@ -447,7 +458,7 @@
         "type": "object",
         "properties": {
           "conversation_id": {
-            "description": "The thread of context the call belongs to; defaults to the span's judgment.session_id",
+            "description": "The thread of context the call belongs to; defaults to the span's judgment.conversation_id",
             "type": "string",
             "minLength": 1,
             "maxLength": 512
@@ -528,6 +539,58 @@
         "required": ["input"],
         "additionalProperties": false,
         "description": "One model call, sent as JSON text in the judgment.conversation.observation span attribute"
+      },
+      "ClaimApiKeyRequest": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "maxLength": 64,
+            "type": "string"
+          }
+        }
+      },
+      "ClaimApiKeyResponse": {
+        "type": "object",
+        "required": ["organization_id", "name", "api_key"],
+        "properties": {
+          "organization_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "api_key": {
+            "type": "string"
+          }
+        }
+      },
+      "ClaimIngestApiKeyRequest": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "maxLength": 64,
+            "type": "string"
+          }
+        }
+      },
+      "ClaimIngestApiKeyResponse": {
+        "type": "object",
+        "required": ["organization_id", "name", "api_key"],
+        "properties": {
+          "organization_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "api_key": {
+            "type": "string"
+          }
+        }
       },
       "AddProjectRequest": {
         "type": "object",
@@ -1803,22 +1866,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -1903,22 +1950,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -1995,22 +2026,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -2310,22 +2325,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -2410,22 +2409,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -2502,22 +2485,6 @@
                               "properties": {
                                 "evaluation_model": {
                                   "type": "string"
-                                },
-                                "evaluation_reasoning_level": {
-                                  "anyOf": [
-                                    {
-                                      "const": "lite",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "normal",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "const": "high",
-                                      "type": "string"
-                                    }
-                                  ]
                                 }
                               }
                             },
@@ -5418,9 +5385,81 @@
             "type": "string",
             "enum": ["manual", "ci", "schedule", "api"]
           },
+          "baseline": {
+            "description": "The run this run's metrics and pass rate are compared against: a run of this test suite, or the newest fully scored run of every case, not a rescore, whose candidate starts with a prefix, such as main-. A prefix no run matches leaves the run without a baseline.",
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "type": "object",
+                "required": ["run_id"],
+                "properties": {
+                  "run_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "additionalProperties": false,
+                "type": "object",
+                "required": ["candidate_prefix"],
+                "properties": {
+                  "candidate_prefix": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          },
           "stored_traces": {
             "description": "Score what each case stores instead of running the agent: the trace in its metadata.trace_id, the conversation in its metadata.conversation_id, or both. Every published case needs one that is in this project. A case with only a conversation can only use conversation judges.",
             "type": "boolean"
+          }
+        }
+      },
+      "TestEnvironmentDefinition": {
+        "additionalProperties": false,
+        "description": "Data only, never code. Do not store credentials in it.",
+        "type": "object",
+        "properties": {
+          "tools": {
+            "description": "Canned results by tool name; the first rule that matches a call answers it.",
+            "type": "object",
+            "patternProperties": {
+              "^(.*)$": {
+                "type": "array",
+                "items": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": ["return"],
+                  "properties": {
+                    "match": {
+                      "description": "Arguments a call must have for the rule to answer it; omit to answer every call.",
+                      "type": "object",
+                      "patternProperties": {
+                        "^(.*)$": {}
+                      }
+                    },
+                    "return": {
+                      "description": "What the tool returns in place of running."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "seed": {
+            "description": "Changes to the agent's seed data, in whatever shape its test runner applies.",
+            "type": "object",
+            "patternProperties": {
+              "^(.*)$": {}
+            }
+          },
+          "extends": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,99}@[1-9][0-9]{0,8}$",
+            "description": "The environment version this one was built on, as name@version.",
+            "type": "string"
           }
         }
       },
@@ -5457,6 +5496,42 @@
                       "type": "string"
                     }
                   }
+                },
+                "environment": {
+                  "anyOf": [
+                    {
+                      "description": "The test environment the case names in metadata.environment, as name@version and a key of `environments`; null when it names none. Present only when test environments are enabled.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "environments": {
+            "description": "The test environments the run's cases name, by name@version. Present only when test environments are enabled.",
+            "type": "object",
+            "patternProperties": {
+              "^(.*)$": {
+                "type": "object",
+                "required": ["description", "definition"],
+                "properties": {
+                  "description": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "definition": {
+                    "$ref": "#/components/schemas/TestEnvironmentDefinition"
+                  }
                 }
               }
             }
@@ -5470,6 +5545,7 @@
           "test_suite_id",
           "test_suite_version",
           "scored_from_run_id",
+          "baseline_run_id",
           "candidate",
           "candidate_meta",
           "trigger",
@@ -5499,6 +5575,18 @@
               {
                 "format": "uuid",
                 "description": "The run whose traces this run scores.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "description": "The run this run is compared against, chosen when it started.",
                 "type": "string"
               },
               {
@@ -5574,9 +5662,201 @@
           }
         }
       },
+      "TestRunComparison": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "baseline_run_id",
+          "cases_compared",
+          "pass_rate",
+          "metrics",
+          "newly_failing",
+          "newly_passing",
+          "cases"
+        ],
+        "properties": {
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "baseline_run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "cases_compared": {
+            "description": "Cases scored in both runs. Only these are compared, so runs over different cases compare the cases they share.",
+            "type": "integer"
+          },
+          "pass_rate": {
+            "description": "The fraction of compared cases that passed in each run, over cases that passed or failed in both; NULL when there are none.",
+            "type": "object",
+            "required": ["value", "baseline_value"],
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "baseline_value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "metrics": {
+            "description": "Each metric both runs have, rolled up over the cases that have it in both.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "rollup",
+                "cases_compared",
+                "value",
+                "baseline_value",
+                "delta",
+                "delta_pct"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "rollup": {
+                  "default": "sum",
+                  "description": "How case values become the run value: p50 for duration_ms, sum for cost_usd and total_tokens, mean for every other metric.",
+                  "type": "string",
+                  "enum": ["sum", "mean", "p50"]
+                },
+                "cases_compared": {
+                  "description": "Compared cases that have the metric in both runs.",
+                  "type": "integer"
+                },
+                "value": {
+                  "type": "number"
+                },
+                "baseline_value": {
+                  "type": "number"
+                },
+                "delta": {
+                  "description": "value minus baseline_value.",
+                  "type": "number"
+                },
+                "delta_pct": {
+                  "anyOf": [
+                    {
+                      "description": "delta divided by the size of the baseline value, so 0.1 is 10% higher and a positive number always means the value went up, even from a negative baseline; NULL when the baseline value is zero.",
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "newly_failing": {
+            "description": "Cases that passed in the baseline and fail in the run.",
+            "type": "array",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          "newly_passing": {
+            "description": "Cases that failed in the baseline and pass in the run.",
+            "type": "array",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          "cases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["case_id", "passed", "baseline_passed", "metrics"],
+              "properties": {
+                "case_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "passed": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "baseline_passed": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "metrics": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^(.*)$": {
+                      "type": "object",
+                      "required": [
+                        "value",
+                        "baseline_value",
+                        "delta",
+                        "delta_pct"
+                      ],
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "baseline_value": {
+                          "type": "number"
+                        },
+                        "delta": {
+                          "description": "value minus baseline_value.",
+                          "type": "number"
+                        },
+                        "delta_pct": {
+                          "anyOf": [
+                            {
+                              "description": "delta divided by the size of the baseline value, so 0.1 is 10% higher and a positive number always means the value went up, even from a negative baseline; NULL when the baseline value is zero.",
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "TestResultsResponse": {
         "type": "object",
-        "required": ["results", "next_offset"],
+        "required": ["results", "run_duration_ms", "metrics", "next_offset"],
         "properties": {
           "results": {
             "type": "array",
@@ -5588,6 +5868,7 @@
                 "conversation_id",
                 "scored_at",
                 "passed",
+                "metrics",
                 "checks",
                 "pending_checks"
               ],
@@ -5640,6 +5921,15 @@
                     }
                   ]
                 },
+                "metrics": {
+                  "description": "The case's numbers by metric name: the built-ins measured on its conversation (duration_ms, cost_usd, total_tokens, llm_calls, tool_calls) or else on its trace (duration_ms, cost_usd), stored as its judges finish, and any its code judges recorded. A built-in name wins over a judge's.",
+                  "type": "object",
+                  "patternProperties": {
+                    "^(.*)$": {
+                      "type": "number"
+                    }
+                  }
+                },
                 "checks": {
                   "type": "array",
                   "items": {
@@ -5656,7 +5946,8 @@
                       "passed",
                       "reason",
                       "error_message",
-                      "metrics"
+                      "metrics",
+                      "duration_ms"
                     ],
                     "properties": {
                       "judge_id": {
@@ -5743,6 +6034,17 @@
                             "type": "number"
                           }
                         }
+                      },
+                      "duration_ms": {
+                        "anyOf": [
+                          {
+                            "description": "How long the judge ran on the case, in milliseconds: passing it the case and running it, not waiting for a free worker or reading the trace. NULL for judges that do not report it.",
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     }
                   }
@@ -5794,7 +6096,8 @@
                           "running",
                           "completed",
                           "error",
-                          "cancelled"
+                          "cancelled",
+                          "skipped"
                         ]
                       },
                       "queued_at": {
@@ -5830,6 +6133,59 @@
                         ]
                       }
                     }
+                  }
+                }
+              }
+            }
+          },
+          "run_duration_ms": {
+            "anyOf": [
+              {
+                "description": "Milliseconds from the first check being queued to the last check finishing, across every case. Starts once a case has output, so it leaves out waiting for the agent before then; NULL until a check finishes.",
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metrics": {
+            "description": "Each metric across every case of the run that has it, by metric name, whatever the page or filter. Percentiles are nearest rank.",
+            "type": "object",
+            "patternProperties": {
+              "^(.*)$": {
+                "type": "object",
+                "required": [
+                  "count",
+                  "mean",
+                  "sum",
+                  "min",
+                  "p50",
+                  "p95",
+                  "max"
+                ],
+                "properties": {
+                  "count": {
+                    "description": "Cases that have the metric.",
+                    "type": "integer"
+                  },
+                  "mean": {
+                    "type": "number"
+                  },
+                  "sum": {
+                    "type": "number"
+                  },
+                  "min": {
+                    "type": "number"
+                  },
+                  "p50": {
+                    "type": "number"
+                  },
+                  "p95": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
                   }
                 }
               }
@@ -5973,6 +6329,78 @@
           "security": {
             "access": "organization",
             "role": "viewer"
+          }
+        }
+      }
+    },
+    "/v1/api-keys/claim": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Claim a personal API key",
+        "description": "Redeem a single-use claim code from the create_personal_api_key MCP tool for the personal API key it reserved.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimApiKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimApiKeyResponse"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1Api-keysClaim",
+        "x-meta": {
+          "security": {
+            "access": "public"
+          }
+        }
+      }
+    },
+    "/v1/ingest-api-keys/claim": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Claim an ingest API key",
+        "description": "Redeem a single-use claim code from the create_ingest_api_key MCP tool for the ingest API key it reserved.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimIngestApiKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimIngestApiKeyResponse"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1Ingest-api-keysClaim",
+        "x-meta": {
+          "security": {
+            "access": "public"
           }
         }
       }
@@ -6911,7 +7339,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Test optimistic eval candidate",
-        "description": "Backtest unsaved preprocessing source against one historical trace with an exact saved judge version. Runs the candidate (preprocessing + JEV) and an ordinary agent judge in parallel and returns both outcomes and whether they match. Consumes evaluation usage; saves no scores.",
+        "description": "Backtest unsaved preprocessing source against one trace, session, or whole conversation with an exact saved judge version. Supply target_id and kind matching the saved judge scope; both paths evaluate the same complete target. Runs the candidate (preprocessing + JEV) and an ordinary agent judge in parallel and returns both outcomes and whether they match. Consumes evaluation usage; saves no scores.",
         "x-mcp": {
           "tool": "test_jev_optimization_candidate",
           "toolset": "artifacts"
@@ -6934,16 +7362,20 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "trace_id": {
+                  "target_id": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 128,
-                    "description": "The historical trace to extract evidence from"
+                    "description": "Identifier of the trace, session, or conversation selected by kind"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["trace", "session", "conversation"],
+                    "description": "Whether target_id identifies a trace, a complete session, or a whole conversation"
                   },
                   "source_code": {
                     "type": "string",
                     "maxLength": 100000,
-                    "description": "A complete JavaScript function expression: async ({ traceId, sql }) => { ... }. Return JSON evidence; throw when validation fails."
+                    "description": "A complete JavaScript function expression: async ({ targetId, sql }) => { ... }. Runs once for the whole target. Return JSON evidence; throw when validation fails."
                   },
                   "judge_id": {
                     "type": "string",
@@ -6959,7 +7391,8 @@
                   }
                 },
                 "required": [
-                  "trace_id",
+                  "target_id",
+                  "kind",
                   "source_code",
                   "judge_id",
                   "judge_version_id"
@@ -7048,8 +7481,12 @@
                       "type": "string",
                       "enum": ["binary", "categorical"]
                     },
-                    "trace_id": {
+                    "target_id": {
                       "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"]
                     },
                     "result": {
                       "oneOf": [
@@ -7294,7 +7731,8 @@
                     "judge_major_version",
                     "judge_minor_version",
                     "score_type",
-                    "trace_id",
+                    "target_id",
+                    "kind",
                     "result",
                     "ordinary_agent",
                     "matches"
@@ -7317,7 +7755,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Test preprocessing candidate",
-        "description": "Run unsaved preprocessing source against one historical trace in the configured sandbox with read-only, trace-scoped SQL helpers. Returns the evidence (up to 50 KiB), its size and timing, or failure diagnostics. Saves nothing.",
+        "description": "Run unsaved preprocessing source against one trace, session, or whole conversation in the configured sandbox with read-only SQL helpers scoped to target_id and kind. Runs once per target. A conversation target_id must be non-blank and at most 512 characters. Existing trace_id requests remain supported as trace targets; do not combine trace_id with target_id or kind. Returns the evidence (up to 50 KiB for traces or 200 KiB for sessions and whole conversations), its size and timing, or failure diagnostics. Saves nothing.",
         "x-mcp": {
           "tool": "test_preprocessing_script_candidate",
           "toolset": "artifacts"
@@ -7338,21 +7776,46 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "trace_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "description": "The historical trace to extract evidence from"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "target_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Identifier of the trace, session, or conversation selected by kind"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": ["trace", "session", "conversation"],
+                        "description": "Whether target_id identifies a trace, a complete session, or a whole conversation"
+                      },
+                      "source_code": {
+                        "type": "string",
+                        "maxLength": 100000,
+                        "description": "A complete JavaScript function expression: async ({ targetId, sql }) => { ... }. Runs once for the whole target. Return JSON evidence; throw when validation fails."
+                      }
+                    },
+                    "required": ["target_id", "kind", "source_code"]
                   },
-                  "source_code": {
-                    "type": "string",
-                    "maxLength": 100000,
-                    "description": "A complete JavaScript function expression: async ({ traceId, sql }) => { ... }. Return JSON evidence; throw when validation fails."
+                  {
+                    "type": "object",
+                    "properties": {
+                      "trace_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Legacy trace ID. Use target_id and kind for new requests."
+                      },
+                      "source_code": {
+                        "type": "string",
+                        "maxLength": 100000,
+                        "description": "A complete JavaScript function expression: async ({ targetId, sql }) => { ... }. Runs once for the whole target. Return JSON evidence; throw when validation fails."
+                      }
+                    },
+                    "required": ["trace_id", "source_code"]
                   }
-                },
-                "required": ["trace_id", "source_code"]
+                ]
               }
             }
           }
@@ -7365,6 +7828,13 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "target_id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"]
+                    },
                     "result": {
                       "oneOf": [
                         {
@@ -7446,7 +7916,7 @@
                       ]
                     }
                   },
-                  "required": ["result"]
+                  "required": ["target_id", "kind", "result"]
                 }
               }
             }
@@ -11162,9 +11632,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Defaults to the active issue source. Select a source explicitly to read historical issues. Issues from the inactive source are read-only.",
+              "description": "Only issues whose evidence comes from this source; omit for all.",
               "type": "string",
-              "enum": ["traces", "conversations"]
+              "enum": ["traces", "conversations", "self_reports"]
             }
           },
           {
@@ -11178,7 +11648,8 @@
                 "ignored",
                 "resolved",
                 "merged",
-                "monitored"
+                "monitored",
+                "fix_in_progress"
               ]
             }
           },
@@ -11266,7 +11737,8 @@
                               "ignored",
                               "resolved",
                               "merged",
-                              "monitored"
+                              "monitored",
+                              "fix_in_progress"
                             ]
                           },
                           "production_activity": {
@@ -11286,11 +11758,11 @@
                           },
                           "evidence_source": {
                             "type": "string",
-                            "enum": ["traces", "conversations"]
+                            "enum": ["traces", "conversations", "self_reports"]
                           },
                           "evidence_count": {
                             "type": "number",
-                            "description": "Distinct retained traces or conversations the issue cites, counted once per parent."
+                            "description": "Distinct retained traces or conversations the issue cites, counted once per parent, plus one for each cited self-report."
                           },
                           "agent_reasoning": {
                             "type": ["string", "null"]
@@ -11427,7 +11899,7 @@
                       "required": ["type"],
                       "additionalProperties": {}
                     },
-                    "description": "For conversation issues, cite each parent with type conversation and conversation_id; localize with type conversation-item, conversation_id, and the full item_hash when useful. Conversation labels and quotes are optional. Include judge/label citations when they support the finding and explain their observed conversation verdicts in the diagnosis. For trace issues, cite every supporting trace with a one-sentence failure description in its `label` field and an optional short quote. Add a span or trace-behavior citation for each contributing location, using the same trace_id and real span_id when available; use trace-only evidence only when no deeper location is reliable. For contributing label or judge signals, include their citation with the stable name in its `label` field and matching trace-behavior verdicts with tool-returned behavior_id/judge_id and value. Cite the label itself with type \"behavior\" (behavior_id) and its verdict on a trace with type \"trace-behavior\". Put changing metrics and confidence in impact_summary."
+                    "description": "For conversation issues, cite each parent with type conversation and conversation_id; localize with type conversation-item, conversation_id, and the full item_hash when useful. Conversation labels and quotes are optional. Include judge/label citations when they support the finding and explain their observed conversation verdicts in the diagnosis. For trace issues, cite every supporting trace with a one-sentence failure description in its `label` field and an optional short quote. Add a span or trace-behavior citation for each contributing location, using the same trace_id and real span_id when available; use trace-only evidence only when no deeper location is reliable. For contributing label or judge signals, include their citation with the stable name in its `label` field and matching trace-behavior verdicts with tool-returned behavior_id/judge_id and value. Cite the label itself with type \"behavior\" (behavior_id) and its verdict on a trace with type \"trace-behavior\". Cite each agent self-report with type \"self-report\" and the report_id from list_self_reports, not the trace of the run that filed it, which would count that run twice; self-reports alone are enough evidence for an issue. Put changing metrics and confidence in impact_summary."
                   }
                 },
                 "required": ["title", "diagnosis", "cited_items"]
@@ -11506,9 +11978,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Defaults to the active issue source. Select a source explicitly to read historical issues. Issues from the inactive source are read-only.",
+              "description": "Only issues whose evidence comes from this source; omit for all.",
               "type": "string",
-              "enum": ["traces", "conversations"]
+              "enum": ["traces", "conversations", "self_reports"]
             }
           }
         ],
@@ -11555,7 +12027,8 @@
                             "ignored",
                             "resolved",
                             "merged",
-                            "monitored"
+                            "monitored",
+                            "fix_in_progress"
                           ]
                         },
                         "production_activity": {
@@ -11570,11 +12043,11 @@
                         },
                         "evidence_source": {
                           "type": "string",
-                          "enum": ["traces", "conversations"]
+                          "enum": ["traces", "conversations", "self_reports"]
                         },
                         "evidence_count": {
                           "type": "number",
-                          "description": "Distinct retained traces or conversations the issue cites, counted once per parent."
+                          "description": "Distinct retained traces or conversations the issue cites, counted once per parent, plus one for each cited self-report."
                         },
                         "agent_reasoning": {
                           "type": ["string", "null"]
@@ -11616,6 +12089,10 @@
                           "maximum": 9007199254740991,
                           "description": "Recorded events; events holds the newest 50"
                         },
+                        "fix_shipped_at": {
+                          "description": "When the current fix shipped; null when no fix has shipped since the last start or return to review",
+                          "type": ["string", "null"]
+                        },
                         "events": {
                           "type": "array",
                           "items": {
@@ -11646,7 +12123,9 @@
                                   "comment",
                                   "coding_handoff",
                                   "property_changed",
-                                  "monitored"
+                                  "monitored",
+                                  "fix_started",
+                                  "fix_shipped"
                                 ]
                               },
                               "message": {
@@ -11699,6 +12178,7 @@
                         "cited_items",
                         "cited_items_total",
                         "events_total",
+                        "fix_shipped_at",
                         "events"
                       ]
                     }
@@ -11793,7 +12273,7 @@
                       "required": ["type"],
                       "additionalProperties": {}
                     },
-                    "description": "For conversation issues, cite each parent with type conversation and conversation_id; localize with type conversation-item, conversation_id, and the full item_hash when useful. Conversation labels and quotes are optional. Include judge/label citations when they support the finding and explain their observed conversation verdicts in the diagnosis. For trace issues, cite every supporting trace with a one-sentence failure description in its `label` field and an optional short quote. Add a span or trace-behavior citation for each contributing location, using the same trace_id and real span_id when available; use trace-only evidence only when no deeper location is reliable. For contributing label or judge signals, include their citation with the stable name in its `label` field and matching trace-behavior verdicts with tool-returned behavior_id/judge_id and value. Cite the label itself with type \"behavior\" (behavior_id) and its verdict on a trace with type \"trace-behavior\". Put changing metrics and confidence in impact_summary."
+                    "description": "For conversation issues, cite each parent with type conversation and conversation_id; localize with type conversation-item, conversation_id, and the full item_hash when useful. Conversation labels and quotes are optional. Include judge/label citations when they support the finding and explain their observed conversation verdicts in the diagnosis. For trace issues, cite every supporting trace with a one-sentence failure description in its `label` field and an optional short quote. Add a span or trace-behavior citation for each contributing location, using the same trace_id and real span_id when available; use trace-only evidence only when no deeper location is reliable. For contributing label or judge signals, include their citation with the stable name in its `label` field and matching trace-behavior verdicts with tool-returned behavior_id/judge_id and value. Cite the label itself with type \"behavior\" (behavior_id) and its verdict on a trace with type \"trace-behavior\". Cite each agent self-report with type \"self-report\" and the report_id from list_self_reports, not the trace of the run that filed it, which would count that run twice; self-reports alone are enough evidence for an issue. Put changing metrics and confidence in impact_summary."
                   },
                   "user_status": {
                     "type": "string",
@@ -11860,7 +12340,8 @@
                             "ignored",
                             "resolved",
                             "merged",
-                            "monitored"
+                            "monitored",
+                            "fix_in_progress"
                           ]
                         },
                         "production_activity": {
@@ -11875,11 +12356,11 @@
                         },
                         "evidence_source": {
                           "type": "string",
-                          "enum": ["traces", "conversations"]
+                          "enum": ["traces", "conversations", "self_reports"]
                         },
                         "evidence_count": {
                           "type": "number",
-                          "description": "Distinct retained traces or conversations the issue cites, counted once per parent."
+                          "description": "Distinct retained traces or conversations the issue cites, counted once per parent, plus one for each cited self-report."
                         },
                         "agent_reasoning": {
                           "type": ["string", "null"]
@@ -12321,7 +12802,78 @@
                                   {
                                     "type": "null"
                                   }
-                                ]
+                                ],
+                                "description": "Preset the prompt judge runs; null when it runs a model profile or is another judge type"
+                              },
+                              "runtime_profile": {
+                                "anyOf": [
+                                  {
+                                    "oneOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "is_preset": {
+                                            "type": "boolean",
+                                            "const": true
+                                          },
+                                          "name": {
+                                            "type": "string",
+                                            "enum": ["lite", "normal", "high"]
+                                          },
+                                          "description": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "is_preset",
+                                          "name",
+                                          "description"
+                                        ]
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "is_preset": {
+                                            "type": "boolean",
+                                            "const": false
+                                          },
+                                          "name": {
+                                            "type": "string"
+                                          },
+                                          "description": {
+                                            "type": "string"
+                                          },
+                                          "model": {
+                                            "type": "string"
+                                          },
+                                          "reasoning_effort": {
+                                            "type": "string",
+                                            "enum": ["low", "medium", "high"]
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "is_preset",
+                                          "name",
+                                          "description",
+                                          "model",
+                                          "reasoning_effort"
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Preset or model the prompt judge runs; null for other judge types"
                               },
                               "outputs": {
                                 "type": "array",
@@ -12747,6 +13299,7 @@
                               "is_production",
                               "optimistic_eval_enabled",
                               "reasoning_level",
+                              "runtime_profile",
                               "outputs",
                               "online_environment_names",
                               "online_evaluation_mode",
@@ -13218,6 +13771,11 @@
                                     "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
                                   },
                                   "online_span_triggers": {
+                                    "default": {
+                                      "kind": "and",
+                                      "conditions": []
+                                    },
+                                    "description": "Run conditions; omit to score all eligible traces.",
                                     "type": "object",
                                     "properties": {
                                       "kind": {
@@ -13259,7 +13817,6 @@
                                   "online_environment_names",
                                   "online_evaluation_mode",
                                   "online_sampling_rate",
-                                  "online_span_triggers",
                                   "online_session_scoring"
                                 ]
                               }
@@ -13280,10 +13837,15 @@
                                 "type": ["string", "null"]
                               },
                               "reasoningLevel": {
-                                "default": "lite",
-                                "description": "Reasoning level for the Agent judge runtime",
+                                "default": "high",
+                                "description": "Preset the Agent judge runs when runtimeProfileId is omitted: lite, normal, or high (the default)",
                                 "type": "string",
                                 "enum": ["lite", "normal", "high"]
+                              },
+                              "runtimeProfileId": {
+                                "description": "Runtime profile the Agent judge runs, a preset or a model at a reasoning effort, from list_judge_runtime_profiles. Wins over reasoningLevel",
+                                "type": "string",
+                                "minLength": 1
                               },
                               "minScore": {
                                 "default": 0,
@@ -13729,6 +14291,11 @@
                                         "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
                                       },
                                       "online_span_triggers": {
+                                        "default": {
+                                          "kind": "and",
+                                          "conditions": []
+                                        },
+                                        "description": "Run conditions; omit to score all eligible traces.",
                                         "type": "object",
                                         "properties": {
                                           "kind": {
@@ -13770,7 +14337,6 @@
                                       "online_environment_names",
                                       "online_evaluation_mode",
                                       "online_sampling_rate",
-                                      "online_span_triggers",
                                       "online_session_scoring"
                                     ]
                                   }
@@ -14163,6 +14729,11 @@
                                         "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
                                       },
                                       "online_span_triggers": {
+                                        "default": {
+                                          "kind": "and",
+                                          "conditions": []
+                                        },
+                                        "description": "Run conditions; omit to score all eligible traces.",
                                         "type": "object",
                                         "properties": {
                                           "kind": {
@@ -14204,7 +14775,6 @@
                                       "online_environment_names",
                                       "online_evaluation_mode",
                                       "online_sampling_rate",
-                                      "online_span_triggers",
                                       "online_session_scoring"
                                     ]
                                   }
@@ -14289,7 +14859,7 @@
                             ]
                           },
                           "conversation": {
-                            "description": "true grades the whole conversation; false or omitted grades one trace. Grading conversations needs conversations enabled for the organization. Fixed for the judge’s lifetime.",
+                            "description": "true grades the whole conversation; false or omitted grades one trace. Fixed for the judge’s lifetime.",
                             "type": "boolean"
                           }
                         },
@@ -14716,6 +15286,11 @@
                                     "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
                                   },
                                   "online_span_triggers": {
+                                    "default": {
+                                      "kind": "and",
+                                      "conditions": []
+                                    },
+                                    "description": "Run conditions; omit to score all eligible traces.",
                                     "type": "object",
                                     "properties": {
                                       "kind": {
@@ -14757,7 +15332,6 @@
                                   "online_environment_names",
                                   "online_evaluation_mode",
                                   "online_sampling_rate",
-                                  "online_span_triggers",
                                   "online_session_scoring"
                                 ]
                               }
@@ -15413,9 +15987,14 @@
                                         "type": ["string", "null"]
                                       },
                                       "reasoningLevel": {
+                                        "description": "Preset the new Agent judge version runs when runtimeProfileId is omitted: lite, normal, or high. Omit both to keep the judge's current preset or model",
                                         "type": "string",
-                                        "enum": ["lite", "normal", "high"],
-                                        "description": "Reasoning level for the new Agent judge version"
+                                        "enum": ["lite", "normal", "high"]
+                                      },
+                                      "runtimeProfileId": {
+                                        "description": "Runtime profile the new Agent judge version runs, a preset or a model at a reasoning effort, from list_judge_runtime_profiles. Wins over reasoningLevel",
+                                        "type": "string",
+                                        "minLength": 1
                                       },
                                       "minScore": {
                                         "type": "number",
@@ -15429,7 +16008,6 @@
                                     "required": [
                                       "prompt",
                                       "description",
-                                      "reasoningLevel",
                                       "minScore",
                                       "maxScore"
                                     ]
@@ -15919,9 +16497,14 @@
                                         "type": ["string", "null"]
                                       },
                                       "reasoningLevel": {
+                                        "description": "Preset the new Agent judge version runs when runtimeProfileId is omitted: lite, normal, or high. Omit both to keep the judge's current preset or model",
                                         "type": "string",
-                                        "enum": ["lite", "normal", "high"],
-                                        "description": "Reasoning level for the new Agent judge version"
+                                        "enum": ["lite", "normal", "high"]
+                                      },
+                                      "runtimeProfileId": {
+                                        "description": "Runtime profile the new Agent judge version runs, a preset or a model at a reasoning effort, from list_judge_runtime_profiles. Wins over reasoningLevel",
+                                        "type": "string",
+                                        "minLength": 1
                                       },
                                       "minScore": {
                                         "type": "number",
@@ -15935,7 +16518,6 @@
                                     "required": [
                                       "prompt",
                                       "description",
-                                      "reasoningLevel",
                                       "minScore",
                                       "maxScore"
                                     ]
@@ -16425,9 +17007,14 @@
                                         "type": ["string", "null"]
                                       },
                                       "reasoningLevel": {
+                                        "description": "Preset the new Agent judge version runs when runtimeProfileId is omitted: lite, normal, or high. Omit both to keep the judge's current preset or model",
                                         "type": "string",
-                                        "enum": ["lite", "normal", "high"],
-                                        "description": "Reasoning level for the new Agent judge version"
+                                        "enum": ["lite", "normal", "high"]
+                                      },
+                                      "runtimeProfileId": {
+                                        "description": "Runtime profile the new Agent judge version runs, a preset or a model at a reasoning effort, from list_judge_runtime_profiles. Wins over reasoningLevel",
+                                        "type": "string",
+                                        "minLength": 1
                                       },
                                       "minScore": {
                                         "type": "number",
@@ -16441,7 +17028,6 @@
                                     "required": [
                                       "prompt",
                                       "description",
-                                      "reasoningLevel",
                                       "minScore",
                                       "maxScore"
                                     ]
@@ -19433,7 +20019,7 @@
                             }
                           },
                           "config": {
-                            "description": "Only the fields to change, from the judge type's fields: prompt, description, reasoningLevel, minScore, maxScore for Agent judges; expression for deterministic judges. Code judges: omit to reuse the stored code; to upload new code, set functionSource, or bundleBase64, entrypointPath, and className.",
+                            "description": "Only the fields to change, from the judge type's fields: prompt, description, reasoningLevel or runtimeProfileId, minScore, maxScore for Agent judges; expression for deterministic judges. Code judges: omit to reuse the stored code; to upload new code, set functionSource, or bundleBase64, entrypointPath, and className.",
                             "type": "object",
                             "properties": {
                               "prompt": {
@@ -19446,9 +20032,14 @@
                                 "type": ["string", "null"]
                               },
                               "reasoningLevel": {
+                                "description": "Preset the new Agent judge version runs when runtimeProfileId is omitted: lite, normal, or high. Omit both to keep the judge's current preset or model",
                                 "type": "string",
-                                "enum": ["lite", "normal", "high"],
-                                "description": "Reasoning level for the new Agent judge version"
+                                "enum": ["lite", "normal", "high"]
+                              },
+                              "runtimeProfileId": {
+                                "description": "Runtime profile the new Agent judge version runs, a preset or a model at a reasoning effort, from list_judge_runtime_profiles. Wins over reasoningLevel",
+                                "type": "string",
+                                "minLength": 1
                               },
                               "minScore": {
                                 "type": "number",
@@ -20115,7 +20706,7 @@
                               "unsupported_judge_type",
                               "unsupported_output_type",
                               "missing_categorical_outputs",
-                              "session_scope",
+                              "conversation_scope",
                               "uses_connections"
                             ]
                           },
@@ -20618,6 +21209,76 @@
                             "session_evaluation_max_wait_minutes": {
                               "type": ["number", "null"]
                             },
+                            "runtime_profile": {
+                              "anyOf": [
+                                {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": true
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "enum": ["lite", "normal", "high"]
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description"
+                                      ]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": false
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "model": {
+                                          "type": "string"
+                                        },
+                                        "reasoning_effort": {
+                                          "type": "string",
+                                          "enum": ["low", "medium", "high"]
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description",
+                                        "model",
+                                        "reasoning_effort"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Preset or model the prompt judge runs; null for other judge types"
+                            },
                             "execution_mode": {
                               "type": "string",
                               "const": "internal"
@@ -20643,6 +21304,9 @@
                                   "type": "string",
                                   "enum": ["lite", "normal", "high"]
                                 },
+                                "runtime_profile_id": {
+                                  "type": ["string", "null"]
+                                },
                                 "min_score": {
                                   "type": "number"
                                 },
@@ -20658,6 +21322,7 @@
                                 "description",
                                 "prompt",
                                 "reasoning_level",
+                                "runtime_profile_id",
                                 "min_score",
                                 "max_score",
                                 "threshold"
@@ -20690,6 +21355,7 @@
                             "session_evaluation_idle_enabled",
                             "session_evaluation_min_candidate_traces",
                             "session_evaluation_max_wait_minutes",
+                            "runtime_profile",
                             "judge_type",
                             "definition"
                           ]
@@ -21180,6 +21846,76 @@
                             },
                             "session_evaluation_max_wait_minutes": {
                               "type": ["number", "null"]
+                            },
+                            "runtime_profile": {
+                              "anyOf": [
+                                {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": true
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "enum": ["lite", "normal", "high"]
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description"
+                                      ]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": false
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "model": {
+                                          "type": "string"
+                                        },
+                                        "reasoning_effort": {
+                                          "type": "string",
+                                          "enum": ["low", "medium", "high"]
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description",
+                                        "model",
+                                        "reasoning_effort"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Preset or model the prompt judge runs; null for other judge types"
                             },
                             "execution_mode": {
                               "type": "string",
@@ -21270,6 +22006,7 @@
                             "session_evaluation_idle_enabled",
                             "session_evaluation_min_candidate_traces",
                             "session_evaluation_max_wait_minutes",
+                            "runtime_profile",
                             "judge_type",
                             "definition"
                           ]
@@ -21760,6 +22497,76 @@
                             },
                             "session_evaluation_max_wait_minutes": {
                               "type": ["number", "null"]
+                            },
+                            "runtime_profile": {
+                              "anyOf": [
+                                {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": true
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "enum": ["lite", "normal", "high"]
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description"
+                                      ]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": false
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "model": {
+                                          "type": "string"
+                                        },
+                                        "reasoning_effort": {
+                                          "type": "string",
+                                          "enum": ["low", "medium", "high"]
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description",
+                                        "model",
+                                        "reasoning_effort"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Preset or model the prompt judge runs; null for other judge types"
                             },
                             "execution_mode": {
                               "type": "string",
@@ -21807,6 +22614,7 @@
                             "session_evaluation_idle_enabled",
                             "session_evaluation_min_candidate_traces",
                             "session_evaluation_max_wait_minutes",
+                            "runtime_profile",
                             "judge_type",
                             "definition"
                           ]
@@ -22298,6 +23106,76 @@
                             "session_evaluation_max_wait_minutes": {
                               "type": ["number", "null"]
                             },
+                            "runtime_profile": {
+                              "anyOf": [
+                                {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": true
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "enum": ["lite", "normal", "high"]
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description"
+                                      ]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string"
+                                        },
+                                        "is_preset": {
+                                          "type": "boolean",
+                                          "const": false
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "model": {
+                                          "type": "string"
+                                        },
+                                        "reasoning_effort": {
+                                          "type": "string",
+                                          "enum": ["low", "medium", "high"]
+                                        }
+                                      },
+                                      "required": [
+                                        "id",
+                                        "is_preset",
+                                        "name",
+                                        "description",
+                                        "model",
+                                        "reasoning_effort"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Preset or model the prompt judge runs; null for other judge types"
+                            },
                             "execution_mode": {
                               "type": "string",
                               "const": "external"
@@ -22335,6 +23213,7 @@
                             "session_evaluation_idle_enabled",
                             "session_evaluation_min_candidate_traces",
                             "session_evaluation_max_wait_minutes",
+                            "runtime_profile",
                             "execution_mode",
                             "judge_type",
                             "definition"
@@ -22966,6 +23845,397 @@
         }
       }
     },
+    "/v1/projects/{projectId}/judges/runtime-profiles": {
+      "get": {
+        "tags": ["V1"],
+        "summary": "List judge runtime profiles",
+        "description": "List what a prompt judge can run: the Lite, Normal and High presets, which Judgment tunes and which show only a name and description, then each model at each reasoning effort. Pass a profile id as runtimeProfileId when creating or updating a prompt judge.",
+        "x-mcp": {
+          "tool": "list_judge_runtime_profiles",
+          "toolset": "judges"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["runtime_profiles"],
+                  "properties": {
+                    "runtime_profiles": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "is_preset",
+                              "name",
+                              "description"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "is_preset": {
+                                "const": true,
+                                "type": "boolean"
+                              },
+                              "name": {
+                                "anyOf": [
+                                  {
+                                    "const": "lite",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "normal",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "high",
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "description": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "is_preset",
+                              "name",
+                              "description",
+                              "model",
+                              "reasoning_effort"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "is_preset": {
+                                "const": false,
+                                "type": "boolean"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "reasoning_effort": {
+                                "anyOf": [
+                                  {
+                                    "const": "low",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "medium",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "high",
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1ProjectsByProjectIdJudgesRuntime-profiles",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "viewer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/judges/system-one-judge-opportunities": {
+      "get": {
+        "tags": ["V1"],
+        "summary": "List System One Judge opportunities",
+        "description": "List latest judge versions that a background assessment recommends running with the System One Judge, with measured agreement against the Agent Judge and estimated model cost reduction on accepted comparisons. Accept one with the apply route; recommendations are tied to the exact judge version and assessment.",
+        "x-mcp": {
+          "tool": "list_system_one_judge_opportunities",
+          "toolset": "judges"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["opportunities"],
+                  "properties": {
+                    "opportunities": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "judge_version_id",
+                          "judge_major_version",
+                          "judge_minor_version",
+                          "assessment_version",
+                          "reason",
+                          "agreement_percent",
+                          "agreement_count",
+                          "comparison_count",
+                          "cost_reduction_percent",
+                          "cost_sample_count"
+                        ],
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "judge_version_id": {
+                            "type": "string"
+                          },
+                          "judge_major_version": {
+                            "type": "integer"
+                          },
+                          "judge_minor_version": {
+                            "type": "integer"
+                          },
+                          "assessment_version": {
+                            "description": "Assessment to pass to the apply call",
+                            "type": "integer"
+                          },
+                          "reason": {
+                            "description": "Why the assessment recommends it",
+                            "type": "string"
+                          },
+                          "agreement_percent": {
+                            "description": "Share of compared traces where it matched the Agent Judge",
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "agreement_count": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "comparison_count": {
+                            "description": "Traces compared against the Agent Judge",
+                            "type": "integer"
+                          },
+                          "cost_reduction_percent": {
+                            "description": "Estimated model cost reduction versus the Agent Judge, measured on compared traces where the System One Judge result was accepted (traces that fell back are excluded)",
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cost_sample_count": {
+                            "description": "Accepted comparisons behind the cost estimate",
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1ProjectsByProjectIdJudgesSystem-one-judge-opportunities",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "viewer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/judges/system-one-judge-opportunities/apply": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Apply System One Judge opportunity",
+        "description": "Accept one recommendation: attach the assessment's preprocessing script to the judge version, turn on the System One Judge for it, and, when auto_apply_enabled is given, save whether later recommendations for this judge turn on automatically. Fails with 409 if the version already has a preprocessing script and 404 if the recommendation no longer exists.",
+        "x-mcp": {
+          "tool": "apply_system_one_judge_opportunity",
+          "toolset": "judges"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["judge_version_id", "assessment_version"],
+                "properties": {
+                  "judge_version_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "assessment_version": {
+                    "minimum": 0,
+                    "description": "The assessment_version of the reviewed recommendation",
+                    "type": "integer"
+                  },
+                  "auto_apply_enabled": {
+                    "description": "Whether later recommendations for this judge's new versions turn on automatically; omit to keep the judge's current setting",
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["judge_version_id"],
+                  "properties": {
+                    "judge_version_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Response for status 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdJudgesSystem-one-judge-opportunitiesApply",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/memory/entries": {
       "get": {
         "tags": ["V1"],
@@ -23412,8 +24682,7 @@
           "security": {
             "access": "organization",
             "role": "viewer"
-          },
-          "featureFlags": ["conversations"]
+          }
         }
       }
     },
@@ -23920,7 +25189,7 @@
       "get": {
         "tags": ["V1"],
         "summary": "List scheduled tasks",
-        "description": "List a project's scheduled tasks, including their saved instructions, schedule, and Slack delivery.",
+        "description": "List a project's scheduled tasks, including their saved instructions, environments, schedule, and Slack delivery.",
         "x-mcp": {
           "tool": "list_scheduled_tasks",
           "toolset": "scheduled_tasks"
@@ -23975,6 +25244,12 @@
                           "tool_permission_mode": {
                             "type": "string",
                             "enum": ["auto_require_permission", "always_accept"]
+                          },
+                          "environment_names": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
                           },
                           "created_by": {
                             "type": ["string", "null"]
@@ -24144,6 +25419,7 @@
                           "instructions",
                           "mode",
                           "tool_permission_mode",
+                          "environment_names",
                           "created_by",
                           "created_at",
                           "updated_at",
@@ -24170,7 +25446,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Create a scheduled task",
-        "description": "Create a scheduled task: saved instructions that run as an agent on a schedule or on demand, optionally with Slack delivery.",
+        "description": "Create a scheduled task: saved instructions that run as an agent on a schedule or on demand, optionally limited to some environments and with Slack delivery.",
         "x-mcp": {
           "tool": "create_scheduled_task",
           "toolset": "scheduled_tasks"
@@ -24215,6 +25491,15 @@
                     "type": "string",
                     "enum": ["auto_require_permission", "always_accept"],
                     "description": "Write-tool approval mode. Use auto_require_permission to ask before write actions or always_accept to approve automatically."
+                  },
+                  "environment_names": {
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "description": "Environments the task focuses on. SQL queries and judge score counts leave out other environments, and a few project-wide tools that cannot be narrowed, such as trace health summaries, are unavailable. This narrows results; reads of a specific trace or conversation by ID are not limited. An empty list reads all environments; an empty string selects traces without an environment."
                   },
                   "schedule": {
                     "type": "object",
@@ -24382,6 +25667,12 @@
                           "type": "string",
                           "enum": ["auto_require_permission", "always_accept"]
                         },
+                        "environment_names": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
                         "created_by": {
                           "type": ["string", "null"]
                         },
@@ -24539,6 +25830,7 @@
                         "instructions",
                         "mode",
                         "tool_permission_mode",
+                        "environment_names",
                         "created_by",
                         "created_at",
                         "updated_at",
@@ -24566,7 +25858,7 @@
       "get": {
         "tags": ["V1"],
         "summary": "Get a scheduled task",
-        "description": "Get one scheduled task, including the saved instructions used for future runs, its schedule, and its Slack delivery.",
+        "description": "Get one scheduled task, including the saved instructions used for future runs, its environments, its schedule, and its Slack delivery.",
         "x-mcp": {
           "tool": "get_scheduled_task",
           "toolset": "scheduled_tasks"
@@ -24631,6 +25923,12 @@
                           "type": "string",
                           "enum": ["auto_require_permission", "always_accept"]
                         },
+                        "environment_names": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
                         "created_by": {
                           "type": ["string", "null"]
                         },
@@ -24788,6 +26086,7 @@
                         "instructions",
                         "mode",
                         "tool_permission_mode",
+                        "environment_names",
                         "created_by",
                         "created_at",
                         "updated_at",
@@ -24813,7 +26112,7 @@
       "patch": {
         "tags": ["V1"],
         "summary": "Update a scheduled task",
-        "description": "Update a scheduled task's name, description, instructions, schedule, execution mode, write-tool approval mode, or Slack delivery. The task's owner or an organization admin may update it.",
+        "description": "Update a scheduled task's name, description, instructions, schedule, execution mode, write-tool approval mode, environments, or Slack delivery. The task's owner or an organization admin may update it.",
         "x-mcp": {
           "tool": "update_scheduled_task",
           "toolset": "scheduled_tasks"
@@ -24869,6 +26168,15 @@
                     "type": "string",
                     "enum": ["auto_require_permission", "always_accept"],
                     "description": "Write-tool approval mode. Use auto_require_permission to ask before write actions or always_accept to approve automatically."
+                  },
+                  "environment_names": {
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "description": "Environments the task focuses on. SQL queries and judge score counts leave out other environments, and a few project-wide tools that cannot be narrowed, such as trace health summaries, are unavailable. This narrows results; reads of a specific trace or conversation by ID are not limited. An empty list reads all environments; an empty string selects traces without an environment."
                   },
                   "schedule": {
                     "type": "object",
@@ -25035,6 +26343,12 @@
                           "type": "string",
                           "enum": ["auto_require_permission", "always_accept"]
                         },
+                        "environment_names": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
                         "created_by": {
                           "type": ["string", "null"]
                         },
@@ -25192,6 +26506,7 @@
                         "instructions",
                         "mode",
                         "tool_permission_mode",
+                        "environment_names",
                         "created_by",
                         "created_at",
                         "updated_at",
@@ -25764,6 +27079,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestConfigResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -28439,7 +29782,7 @@
           "tool": "start_test_suite_run",
           "toolset": "test_suites"
         },
-        "description": "Runs the test suite's latest published version over the cases the filter selects; each case is scored by the checks in its expected. Run your agent once per returned case on your normal tracer, with judgment.test.run_id and judgment.test.case_id set; traces are attached and scored as they arrive. With stored_traces, each case's stored trace (metadata.trace_id) is scored instead, without running the agent.",
+        "description": "Runs the test suite's latest published version over the cases the filter selects; each case is scored by the checks in its expected. Run your agent once per returned case on your normal tracer, with judgment.test.run_id and judgment.test.case_id set; traces are attached and scored as they arrive. With stored_traces, each case's stored trace (metadata.trace_id) is scored instead, without running the agent. Where test environments are enabled, each case also carries the environment it names in metadata.environment, and environments holds their definitions.",
         "parameters": [
           {
             "name": "projectId",
@@ -28541,6 +29884,34 @@
           },
           "422": {
             "description": "Response for status 422",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Response for status 503",
             "content": {
               "application/json": {
                 "schema": {
@@ -28718,6 +30089,124 @@
           }
         },
         "operationId": "getV1ProjectsByProjectIdTest-suitesRunsByRunId",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "viewer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/test-suites/runs/{runId}/compare": {
+      "get": {
+        "tags": ["V1"],
+        "summary": "Compare a test run with a baseline",
+        "description": "Each metric's value in the run against a baseline run of the same test suite, the pass rate in each, and the cases that changed between passing and failing, over the cases scored in both. The baseline is the one the run started with unless baseline_run_id names another.",
+        "x-mcp": {
+          "tool": "compare_test_suite_run_to_baseline",
+          "toolset": "test_suites"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "example": "YOUR_RUN_ID"
+          },
+          {
+            "name": "baseline_run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "description": "Another run of the same test suite. Defaults to the baseline the run started with.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestRunComparison"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Response for status 422",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1ProjectsByProjectIdTest-suitesRunsByRunIdCompare",
         "x-meta": {
           "security": {
             "access": "organization",
@@ -28945,6 +30434,34 @@
           },
           "422": {
             "description": "Response for status 422",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Response for status 503",
             "content": {
               "application/json": {
                 "schema": {
@@ -29735,9 +31252,10 @@
                                     "no_session",
                                     "session_already_claimed",
                                     "usage_limited",
-                                    "rate_limited"
+                                    "rate_limited",
+                                    "already_scored"
                                   ],
-                                  "description": "on_demand_not_requested: on-demand judge, name it in judge_names to run it. sampled_out: excluded by the sampling rate. trigger_not_matched: the trace does not meet the run conditions, or the environment filter when the judge has both. environment_not_matched: the trace environment is not in the environment filter of a judge with no run conditions. no_session: session judge on a trace with no session. session_already_claimed: this session was already evaluated by the judge. usage_limited: the judge type is over the organization usage limit. rate_limited: the evaluation rate limit was reached."
+                                  "description": "on_demand_not_requested: on-demand judge, name it in judge_names to run it. sampled_out: excluded by the sampling rate. trigger_not_matched: the trace does not meet the run conditions, or the environment filter when the judge has both. environment_not_matched: the trace environment is not in the environment filter of a judge with no run conditions. no_session: session judge on a trace with no session. session_already_claimed: this session was already evaluated by the judge. usage_limited: the judge type is over the organization usage limit. rate_limited: the evaluation rate limit was reached. already_scored: the judge's current version already scored this trace; pass rescore to score it again."
                                 }
                               },
                               "required": ["judge", "reason"]
@@ -29826,6 +31344,11 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 1000
+                  },
+                  "rescore": {
+                    "default": false,
+                    "description": "Score traces again even when the judge already scored them",
+                    "type": "boolean"
                   }
                 }
               }
@@ -29880,9 +31403,10 @@
                                     "no_session",
                                     "session_already_claimed",
                                     "usage_limited",
-                                    "rate_limited"
+                                    "rate_limited",
+                                    "already_scored"
                                   ],
-                                  "description": "on_demand_not_requested: on-demand judge, name it in judge_names to run it. sampled_out: excluded by the sampling rate. trigger_not_matched: the trace does not meet the run conditions, or the environment filter when the judge has both. environment_not_matched: the trace environment is not in the environment filter of a judge with no run conditions. no_session: session judge on a trace with no session. session_already_claimed: this session was already evaluated by the judge. usage_limited: the judge type is over the organization usage limit. rate_limited: the evaluation rate limit was reached."
+                                  "description": "on_demand_not_requested: on-demand judge, name it in judge_names to run it. sampled_out: excluded by the sampling rate. trigger_not_matched: the trace does not meet the run conditions, or the environment filter when the judge has both. environment_not_matched: the trace environment is not in the environment filter of a judge with no run conditions. no_session: session judge on a trace with no session. session_already_claimed: this session was already evaluated by the judge. usage_limited: the judge type is over the organization usage limit. rate_limited: the evaluation rate limit was reached. already_scored: the judge's current version already scored this trace; pass rescore to score it again."
                                 }
                               },
                               "required": ["judge", "reason"]
