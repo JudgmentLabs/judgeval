@@ -646,13 +646,40 @@ async def test_transport_session_survives_failed_outcome_detection(
     ) == (True, "transport-session", "transport", "error", "ERROR")
 
 
+class _UnexpectedToolError(Exception):
+    pass
+
+
+_UnexpectedToolError.__name__ = "UnexpectedToolError"
+
+
+class _ValidationError(Exception):
+    pass
+
+
+_ValidationError.__name__ = "ValidationError"
+
+
 @pytest.mark.parametrize(
     "error, message, expected",
     [
         (None, "Unknown tool: nope", "unknown_tool"),
         (None, "Tool nope disabled", "tool_disabled"),
+        (None, "Tool nope is disabled", "tool_disabled"),
+        (McpError(-32602), "Output validation error: x", "invalid_output"),
+        (
+            _ValidationError("bad output"),
+            "Output validation error: x",
+            "invalid_output",
+        ),
         (McpError(-32602), "bad params", "invalid_input"),
         (None, "Input validation error: x", "invalid_input"),
+        (None, "Invalid arguments for tool add: too many", "invalid_input"),
+        (
+            _UnexpectedToolError("Error executing tool add"),
+            "Error executing tool add",
+            "tool_error",
+        ),
         (None, '{"error":"rate_limited"}', "rate_limited"),
         (None, '{"error":"tok_1234"}', "tool_error"),
         (None, "Order not found", "tool_error"),
@@ -707,3 +734,124 @@ def test_transport_facts_omit_credentials_and_normalize_headers():
         "transport-1",
         "https://host/tool",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options, expected_message, expect_secret_in_stack",
+    [
+        (McpOptions(), None, False),
+        (McpOptions(capture_error_messages=True), "secret-token-xyz", True),
+        (
+            McpOptions(capture_error_messages=True, redact=lambda _: "[redacted]"),
+            "[redacted]",
+            False,
+        ),
+        (
+            McpOptions(capture_error_messages=True, redact=failing_redactor),
+            None,
+            False,
+        ),
+    ],
+)
+async def test_exception_event_respects_capture_and_redaction(
+    tracer, collecting_exporter, options, expected_message, expect_secret_in_stack
+):
+    secret = "secret-token-xyz"
+    observer = McpObserver(options, server_name="orders", server_version="1")
+
+    async def fail(_arguments):
+        raise TimeoutError(secret)
+
+    with pytest.raises(TimeoutError):
+        await observer.observe(
+            RequestFacts(
+                "tools/call",
+                {"name": "lookup", "arguments": {}},
+                None,
+                None,
+                {},
+                {},
+                None,
+                None,
+                None,
+            ),
+            fail,
+            WireResults(),
+            None,
+        )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    events = [event for event in span.events if event.name == "exception"]
+    assert len(events) == 1
+    attrs = events[0].attributes
+    stack = attrs.get("exception.stacktrace")
+    assert attrs["exception.type"] == "TimeoutError"
+    assert attrs.get("exception.message") == expected_message
+    assert isinstance(stack, str) and "Traceback" in stack
+    assert (secret in stack) is expect_secret_in_stack
+
+
+@pytest.mark.asyncio
+async def test_tool_error_result_without_exception_emits_exception_event_without_stack(
+    tracer, collecting_exporter
+):
+    secret = "secret-token-xyz"
+    observer = McpObserver(McpOptions(), server_name="orders", server_version="1")
+
+    async def return_error(_arguments):
+        return {"isError": True, "content": [{"type": "text", "text": secret}]}
+
+    await observer.observe(
+        RequestFacts(
+            "tools/call",
+            {"name": "lookup", "arguments": {}},
+            None,
+            None,
+            {},
+            {},
+            None,
+            None,
+            None,
+        ),
+        return_error,
+        WireResults(),
+        None,
+    )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    events = [event for event in span.events if event.name == "exception"]
+    assert len(events) == 1
+    assert dict(events[0].attributes) == {"exception.type": "tool_error"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_call_does_not_emit_exception_event(
+    tracer, collecting_exporter
+):
+    observer = McpObserver(McpOptions(), server_name="orders", server_version="1")
+
+    async def cancelled(_arguments):
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await observer.observe(
+            RequestFacts(
+                "tools/call",
+                {"name": "lookup", "arguments": {}},
+                None,
+                None,
+                {},
+                {},
+                None,
+                None,
+                None,
+            ),
+            cancelled,
+            WireResults(),
+            None,
+        )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    assert span.attributes["judgment.mcp.outcome"] == "cancelled"
+    assert [event for event in span.events if event.name == "exception"] == []

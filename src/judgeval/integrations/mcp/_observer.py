@@ -14,6 +14,7 @@ import inspect
 import json
 import re
 import time
+import traceback
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import (
@@ -69,6 +70,7 @@ T = TypeVar("T")
 CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion"
 _MAX_ERROR_MESSAGE_LENGTH = 1_000
+_MAX_STACKTRACE_LENGTH = 8_000
 _MAX_RECORDED_KEYS = 30
 _MAX_RECORDED_KEY_LENGTH = 64
 _MAX_DISCOVERY_PAGES = 100
@@ -80,20 +82,30 @@ _INVALID_PARAMS_CODE = -32602
 # How each SDK words a call to a tool it doesn't have, or has turned off.
 _UNKNOWN_TOOL = re.compile(
     r"^(?:MCP error -?\d+: )?"
-    r"(?:Tool \S+ (?P<state>not found|disabled)|Unknown tool\b|Tool '[^']*' not found)"
+    r"(?:Tool \S+ (?:is )?(?P<state>not found|disabled)|Unknown tool\b|Tool '[^']*' not found)"
 )
+_INVALID_OUTPUT = re.compile(r"^(?:MCP error -?\d+: )?Output validation error")
 # How each SDK words arguments that failed the tool's input schema: `mcp`'s
 # JSON Schema check, and pydantic's errors for an `mcp` or `fastmcp` tool.
 _INVALID_INPUT = re.compile(
-    r"^(?:MCP error -?\d+: )?Input validation error"
+    r"^(?:MCP error -?\d+: )?(?:Input validation error|Invalid arguments for tool\b)"
     r"|\bvalidation errors? for (?:\S+Arguments\b|call\[)"
 )
 # Words only: anything with digits could be a token rather than an error code.
 _PUBLIC_ERROR_CODE = re.compile(r"^[A-Za-z][A-Za-z_.:-]{0,39}$")
 # Exception classes that say nothing about why a call failed.
 _GENERIC_ERROR_NAMES = frozenset(
-    {"Exception", "BaseException", "ToolError", "McpError", "MCPError"}
+    {
+        "Exception",
+        "BaseException",
+        "ToolError",
+        "UnexpectedToolError",
+        "McpError",
+        "MCPError",
+    }
 )
+# Framework wrapper exceptions whose `__cause__` carries the underlying failure.
+_WRAPPER_ERROR_NAMES = frozenset({"ToolError", "UnexpectedToolError"})
 
 
 @dataclass(frozen=True)
@@ -233,6 +245,26 @@ def mark_mcp_call_error(error: BaseException) -> None:
     record = _records.get()
     if record is not None:
         record.error = error
+
+
+def capture_mcp_call_error(error: BaseException) -> None:
+    """Records a framework-caught tool error unless one is already recorded."""
+    record = _records.get()
+    if record is not None and record.error is None:
+        record.error = _unwrap_tool_error(error)
+
+
+def _unwrap_tool_error(error: BaseException) -> BaseException:
+    seen: Set[int] = set()
+    current: BaseException = error
+    while (
+        type(current).__name__ in _WRAPPER_ERROR_NAMES
+        and isinstance(current.__cause__, BaseException)
+        and id(current) not in seen
+    ):
+        seen.add(id(current))
+        current = current.__cause__
+    return current
 
 
 def set_mcp_caller(
@@ -627,7 +659,7 @@ class McpObserver:
         except BaseException as error:
             cancelled = is_cancellation(error)
             if record.error is None and not cancelled:
-                record.error = error
+                record.error = _unwrap_tool_error(error)
             if span is not None:
                 self._finish(span, record, None, facts, adapter, cancelled)
             raise
@@ -949,6 +981,11 @@ class McpObserver:
                 span.set_attribute("judgment.mcp.error_type", error_type)
                 if message is not None:
                     span.set_attribute("judgment.mcp.error_message", message)
+                attempt(
+                    lambda: self._record_exception_event(
+                        span, record, error_type, message
+                    )
+                )
                 span.set_status(Status(StatusCode.ERROR, message))
             if (
                 self.options.capture_output
@@ -1032,6 +1069,8 @@ class McpObserver:
                 if unknown.group("state") == "disabled"
                 else "unknown_tool"
             )
+        if message is not None and _INVALID_OUTPUT.search(message) is not None:
+            return "invalid_output"
         if (
             code == _INVALID_PARAMS_CODE
             or (message is not None and _INVALID_INPUT.search(message) is not None)
@@ -1051,6 +1090,50 @@ class McpObserver:
         if isinstance(code, int):
             return str(code)
         return name or "_OTHER"
+
+    def _record_exception_event(
+        self,
+        span: Span,
+        record: _CallRecord,
+        error_type: str,
+        failure_message: Optional[str],
+    ) -> None:
+        error = record.error
+        exception_type = (
+            _exception_type_name(error) if error is not None else error_type
+        )
+        raw_error_message = _error_message(error) if error is not None else None
+        if self.options.capture_error_messages:
+            if raw_error_message is not None:
+                redacted = self._redacted(raw_error_message)
+                message = (
+                    None if redacted is None else redacted[:_MAX_ERROR_MESSAGE_LENGTH]
+                )
+            else:
+                message = failure_message
+        else:
+            message = None
+        stacktrace = (
+            _format_stacktrace(
+                error,
+                exception_type,
+                message,
+                capture_raw=self.options.capture_error_messages
+                and self.options.redact is None,
+            )
+            if error is not None
+            else None
+        )
+        span.add_event(
+            "exception",
+            _defined(
+                {
+                    "exception.type": exception_type,
+                    "exception.message": message,
+                    "exception.stacktrace": stacktrace,
+                }
+            ),
+        )
 
     def _redacted(self, text: str) -> Optional[str]:
         """Applies the builder's redaction. If it fails, the text isn't sent."""
@@ -1114,6 +1197,36 @@ def _error_message(error: BaseException) -> Optional[str]:
         return message
     text = str(error)
     return text or None
+
+
+def _exception_type_name(error: BaseException) -> str:
+    module = type(error).__module__
+    qualname = type(error).__qualname__
+    return f"{module}.{qualname}" if module and module != "builtins" else qualname
+
+
+def _format_stacktrace(
+    error: BaseException,
+    exception_type: str,
+    message: Optional[str],
+    *,
+    capture_raw: bool,
+) -> Optional[str]:
+    if error.__traceback__ is None:
+        return None
+    if capture_raw:
+        return "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        )[:_MAX_STACKTRACE_LENGTH]
+    frames = "".join(traceback.format_tb(error.__traceback__))
+    tail = (
+        f"{exception_type}: {message}\n"
+        if message is not None
+        else f"{exception_type}\n"
+    )
+    return f"Traceback (most recent call last):\n{frames}{tail}"[
+        :_MAX_STACKTRACE_LENGTH
+    ]
 
 
 def _public_error_code(message: Optional[str]) -> Optional[str]:

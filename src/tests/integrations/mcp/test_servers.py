@@ -4,7 +4,14 @@ import pytest
 
 from judgeval.integrations.mcp import instrument_mcp_server
 from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
-from tests.integrations.mcp.harness import MCP_MAJOR, build_server, connect, styles
+from tests.integrations.mcp.harness import (
+    LOW_LEVEL,
+    MCP_MAJOR,
+    Orders,
+    build_server,
+    connect,
+    styles,
+)
 
 
 @pytest.mark.asyncio
@@ -455,3 +462,156 @@ async def test_explicit_parent_and_application_session_with_conversation_injecti
         "sessions": ["application-session", "application-session"],
         "payloads": [({"captured": "input"}, {"captured": "output"})] * 2,
     }
+
+
+class OrderLookupError(Exception):
+    pass
+
+
+def _build_error_server(style, secret):
+    from judgeval.integrations.mcp import mark_mcp_call_error
+
+    def fail_tool(mode: str) -> str:
+        if mode == "raise":
+            raise OrderLookupError(f"lookup failed for {secret}")
+        if mode == "marked":
+            try:
+                raise OrderLookupError(f"root {secret}")
+            except OrderLookupError as exc:
+                mark_mcp_call_error(exc)
+            raise RuntimeError(f"public {secret}")
+        return "ok"
+
+    if style not in LOW_LEVEL:
+        if style == "mcp1-fastmcp":
+            from mcp.server.fastmcp import FastMCP
+        elif style == "mcp2-mcpserver":
+            from mcp.server.mcpserver import MCPServer as FastMCP
+        else:
+            from fastmcp import FastMCP
+        orders = Orders(FastMCP("orders"), style)
+        orders.server.tool()(fail_tool)
+        return orders
+
+    from mcp import types
+    from mcp.server.lowlevel import Server
+
+    tool = {
+        "name": "fail_tool",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"mode": {"type": "string"}},
+            "required": ["mode"],
+            "additionalProperties": False,
+        },
+    }
+    if MCP_MAJOR == 1:
+        server = Server("orders")
+
+        @server.list_tools()
+        async def list_tools():
+            return [types.Tool.model_validate(tool)]
+
+        @server.call_tool()
+        async def call_tool(name, arguments):
+            return [types.TextContent(type="text", text=fail_tool(**arguments))]
+    else:
+
+        async def list_tools(ctx, params):
+            return types.ListToolsResult.model_validate({"tools": [tool]})
+
+        async def call_tool(ctx, params):
+            return types.CallToolResult.model_validate(
+                {
+                    "content": [
+                        {"type": "text", "text": fail_tool(**(params.arguments or {}))}
+                    ]
+                }
+            )
+
+        server = Server("orders", on_list_tools=list_tools, on_call_tool=call_tool)
+    return Orders(server, style)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_real_server_captures_exceptions_and_validation_errors(
+    style, tracer, collecting_exporter
+):
+    secret = "secret-order-9876"
+    orders = _build_error_server(style, secret)
+    # mcp 1.6 low-level Server has no _make_error_result hook for handlers registered
+    # before instrumentation; register after instrument_mcp_server only when needed.
+    pre_registered_mcp16_lowlevel = style == "mcp1-lowlevel" and not hasattr(
+        orders.lowlevel, "_make_error_result"
+    )
+    instrument_mcp_server(orders.server)
+    async with connect(orders) as client:
+        await client.call("fail_tool", {"mode": "raise"})
+        await client.call("fail_tool", {"mode": "marked"})
+        if style not in LOW_LEVEL or hasattr(orders.lowlevel, "_make_error_result"):
+            await client.call("fail_tool", {"mode": 123})
+    tracer.force_flush()
+    calls = [
+        span
+        for span in collecting_exporter.spans
+        if span.attributes.get("mcp.method.name") == "tools/call"
+    ]
+    raise_span = calls[0]
+    marked_span = calls[1]
+    raise_event = next(e for e in raise_span.events if e.name == "exception")
+    marked_event = next(e for e in marked_span.events if e.name == "exception")
+
+    assert raise_span.attributes["judgment.mcp.outcome"] == "error"
+    assert "judgment.mcp.error_message" not in raise_span.attributes
+    assert "exception.message" not in raise_event.attributes
+    assert secret not in str(raise_event.attributes.get("exception.stacktrace", ""))
+
+    if not pre_registered_mcp16_lowlevel:
+        assert raise_span.attributes["judgment.mcp.error_type"] == "OrderLookupError"
+        assert raise_span.attributes["error.type"] == "OrderLookupError"
+        assert raise_event.attributes["exception.type"].endswith("OrderLookupError")
+        assert "Traceback" in str(
+            raise_event.attributes.get("exception.stacktrace", "")
+        )
+
+    assert marked_span.attributes["judgment.mcp.error_type"] == "OrderLookupError"
+    assert marked_event.attributes["exception.type"].endswith("OrderLookupError")
+    assert "Traceback" in str(marked_event.attributes.get("exception.stacktrace", ""))
+    assert secret not in str(marked_event.attributes.get("exception.stacktrace", ""))
+
+    if len(calls) > 2:
+        invalid_span = calls[2]
+        invalid_event = next(e for e in invalid_span.events if e.name == "exception")
+        assert invalid_span.attributes["judgment.mcp.outcome"] == "error"
+        assert invalid_span.attributes["judgment.mcp.error_type"] == "invalid_input"
+        assert invalid_span.attributes["error.type"] == "invalid_input"
+        assert "exception.type" in invalid_event.attributes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_real_server_redacts_captured_exception_messages_and_tracebacks(
+    style, tracer, collecting_exporter
+):
+    secret = "secret-order-5555"
+    orders = _build_error_server(style, secret)
+    instrument_mcp_server(
+        orders.server,
+        capture_error_messages=True,
+        redact=lambda text: text.replace(secret, "[redacted]"),
+    )
+    async with connect(orders) as client:
+        await client.call("fail_tool", {"mode": "marked"})
+    tracer.force_flush()
+    span = next(
+        s
+        for s in collecting_exporter.spans
+        if s.attributes.get("mcp.method.name") == "tools/call"
+    )
+    event = next(e for e in span.events if e.name == "exception")
+    assert span.attributes["judgment.mcp.error_type"] == "OrderLookupError"
+    assert "[redacted]" in str(event.attributes.get("exception.message", ""))
+    assert secret not in str(event.attributes.get("exception.message", ""))
+    assert secret not in str(event.attributes.get("exception.stacktrace", ""))
+    assert "Traceback" in str(event.attributes.get("exception.stacktrace", ""))
