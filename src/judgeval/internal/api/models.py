@@ -1885,6 +1885,380 @@ class RemoveExamplesFromDatasetResponse(TypedDict):
     version_created: float
 
 
+StartEvalBackfillRequestJudgeId: TypeAlias = str
+
+
+class StartEvalBackfillRequestTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class StartEvalBackfillRequestRuleDataset(TypedDict):
+    dataset_id: str
+
+
+class StartEvalBackfillRequestRuleDataset1(TypedDict):
+    new_dataset_name: str
+
+
+class StartEvalBackfillRequestRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class StartEvalBackfillRequestRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+StartEvalBackfillRequestRuleConditionWhen2Value: TypeAlias = str
+
+
+class StartEvalBackfillRequestRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[StartEvalBackfillRequestRuleConditionWhen2Value]
+
+
+class StartEvalBackfillRequestRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class StartEvalBackfillRequestRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        StartEvalBackfillRequestRuleConditionWhen
+        | StartEvalBackfillRequestRuleConditionWhen1
+        | StartEvalBackfillRequestRuleConditionWhen2
+        | StartEvalBackfillRequestRuleConditionWhen3
+    )
+
+
+class StartEvalBackfillRequestRule(TypedDict):
+    dataset: StartEvalBackfillRequestRuleDataset | StartEvalBackfillRequestRuleDataset1
+    conditions: list[StartEvalBackfillRequestRuleCondition]
+
+
+class StartEvalBackfillRequest(TypedDict):
+    judge_ids: list[StartEvalBackfillRequestJudgeId]
+    window_start: str
+    window_end: str
+    trace_filter: NotRequired[StartEvalBackfillRequestTraceFilter]
+    environments: NotRequired[list[str]]
+    apply_judge_scope: NotRequired[bool]
+    include_test_run_traces: NotRequired[bool]
+    max_targets: int
+    rescore: NotRequired[bool]
+    rules: NotRequired[list[StartEvalBackfillRequestRule]]
+
+
+class StartEvalBackfillResponseRunJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class StartEvalBackfillResponseRunTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class StartEvalBackfillResponseRunCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+StartEvalBackfillResponseRunRuleConditionWhen2Value: TypeAlias = str
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[StartEvalBackfillResponseRunRuleConditionWhen2Value]
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class StartEvalBackfillResponseRunRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        StartEvalBackfillResponseRunRuleConditionWhen
+        | StartEvalBackfillResponseRunRuleConditionWhen1
+        | StartEvalBackfillResponseRunRuleConditionWhen2
+        | StartEvalBackfillResponseRunRuleConditionWhen3
+    )
+
+
+class StartEvalBackfillResponseRunRule(TypedDict):
+    dataset_id: str
+    conditions: list[StartEvalBackfillResponseRunRuleCondition]
+
+
+class StartEvalBackfillResponseRunRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class StartEvalBackfillResponseRun(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[StartEvalBackfillResponseRunJudge]
+    window_start: str
+    window_end: str
+    trace_filter: StartEvalBackfillResponseRunTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: StartEvalBackfillResponseRunCounts
+    rules: list[StartEvalBackfillResponseRunRule]
+    rule_results: list[StartEvalBackfillResponseRunRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+class StartEvalBackfillResponsePreviewJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    estimated_judgment_units: float | None
+
+
+class StartEvalBackfillResponsePreview(TypedDict):
+    target_kind: Literal["trace", "session", "conversation"]
+    target_count: float
+    more_in_window: bool
+    judges: list[StartEvalBackfillResponsePreviewJudge]
+    estimated_judgment_units: float | None
+
+
+class StartEvalBackfillResponse(TypedDict):
+    run: StartEvalBackfillResponseRun
+    preview: StartEvalBackfillResponsePreview
+
+
+class GetEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class GetEvalBackfillResponseTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class GetEvalBackfillResponseCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class GetEvalBackfillResponseRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class GetEvalBackfillResponseRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+GetEvalBackfillResponseRuleConditionWhen2Value: TypeAlias = str
+
+
+class GetEvalBackfillResponseRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[GetEvalBackfillResponseRuleConditionWhen2Value]
+
+
+class GetEvalBackfillResponseRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class GetEvalBackfillResponseRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        GetEvalBackfillResponseRuleConditionWhen
+        | GetEvalBackfillResponseRuleConditionWhen1
+        | GetEvalBackfillResponseRuleConditionWhen2
+        | GetEvalBackfillResponseRuleConditionWhen3
+    )
+
+
+class GetEvalBackfillResponseRule(TypedDict):
+    dataset_id: str
+    conditions: list[GetEvalBackfillResponseRuleCondition]
+
+
+class GetEvalBackfillResponseRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class GetEvalBackfillResponse(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[GetEvalBackfillResponseJudge]
+    window_start: str
+    window_end: str
+    trace_filter: GetEvalBackfillResponseTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: GetEvalBackfillResponseCounts
+    rules: list[GetEvalBackfillResponseRule]
+    rule_results: list[GetEvalBackfillResponseRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+class CancelEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class CancelEvalBackfillResponseTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class CancelEvalBackfillResponseCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class CancelEvalBackfillResponseRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class CancelEvalBackfillResponseRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+CancelEvalBackfillResponseRuleConditionWhen2Value: TypeAlias = str
+
+
+class CancelEvalBackfillResponseRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[CancelEvalBackfillResponseRuleConditionWhen2Value]
+
+
+class CancelEvalBackfillResponseRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class CancelEvalBackfillResponseRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        CancelEvalBackfillResponseRuleConditionWhen
+        | CancelEvalBackfillResponseRuleConditionWhen1
+        | CancelEvalBackfillResponseRuleConditionWhen2
+        | CancelEvalBackfillResponseRuleConditionWhen3
+    )
+
+
+class CancelEvalBackfillResponseRule(TypedDict):
+    dataset_id: str
+    conditions: list[CancelEvalBackfillResponseRuleCondition]
+
+
+class CancelEvalBackfillResponseRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class CancelEvalBackfillResponse(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[CancelEvalBackfillResponseJudge]
+    window_start: str
+    window_end: str
+    trace_filter: CancelEvalBackfillResponseTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: CancelEvalBackfillResponseCounts
+    rules: list[CancelEvalBackfillResponseRule]
+    rule_results: list[CancelEvalBackfillResponseRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+PreviewEvalBackfillRequestJudgeId: TypeAlias = str
+
+
+class PreviewEvalBackfillRequestTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class PreviewEvalBackfillRequest(TypedDict):
+    judge_ids: list[PreviewEvalBackfillRequestJudgeId]
+    window_start: str
+    window_end: str
+    trace_filter: NotRequired[PreviewEvalBackfillRequestTraceFilter]
+    environments: NotRequired[list[str]]
+    apply_judge_scope: NotRequired[bool]
+    include_test_run_traces: NotRequired[bool]
+    max_targets: int
+
+
+class PreviewEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    estimated_judgment_units: float | None
+
+
+class PreviewEvalBackfillResponse(TypedDict):
+    target_kind: Literal["trace", "session", "conversation"]
+    target_count: float
+    more_in_window: bool
+    judges: list[PreviewEvalBackfillResponseJudge]
+    estimated_judgment_units: float | None
+
+
 class ListIssuesResponseIssue(TypedDict):
     id: str
     organization_id: str
