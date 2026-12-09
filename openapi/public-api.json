@@ -5169,6 +5169,11 @@
                   },
                   "expected": {
                     "description": "Passes when output <op> expected."
+                  },
+                  "rationale": {
+                    "minLength": 1,
+                    "description": "Why the check expects this value, shown next to its verdict. Judges never read it.",
+                    "type": "string"
                   }
                 }
               }
@@ -5282,6 +5287,11 @@
                   },
                   "expected": {
                     "description": "Passes when output <op> expected."
+                  },
+                  "rationale": {
+                    "minLength": 1,
+                    "description": "Why the check expects this value, shown next to its verdict. Judges never read it.",
+                    "type": "string"
                   }
                 }
               }
@@ -5409,7 +5419,7 @@
             "enum": ["manual", "ci", "schedule", "api"]
           },
           "stored_traces": {
-            "description": "Score each case's stored trace, named by its metadata.trace_id, instead of running the agent. Every published case needs a trace in this project.",
+            "description": "Score what each case stores instead of running the agent: the trace in its metadata.trace_id, the conversation in its metadata.conversation_id, or both. Every published case needs one that is in this project. A case with only a conversation can only use conversation judges.",
             "type": "boolean"
           }
         }
@@ -5522,7 +5532,7 @@
             "type": "integer"
           },
           "cases_with_output": {
-            "description": "Cases whose trace arrived.",
+            "description": "Cases whose trace arrived, or that have a stored conversation.",
             "type": "integer"
           },
           "cases_scored": {
@@ -5575,6 +5585,7 @@
               "required": [
                 "case_id",
                 "trace_id",
+                "conversation_id",
                 "scored_at",
                 "passed",
                 "checks",
@@ -5588,7 +5599,18 @@
                 "trace_id": {
                   "anyOf": [
                     {
-                      "description": "The case's output; NULL until it arrives.",
+                      "description": "The case's trace; NULL until it arrives, and for a case scored from a stored conversation.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "conversation_id": {
+                  "anyOf": [
+                    {
+                      "description": "The conversation the case's conversation judges graded: the stored one the case names, or the conversation of its trace. NULL when no conversation judge has needed one.",
                       "type": "string"
                     },
                     {
@@ -5629,6 +5651,7 @@
                       "judge_minor_version",
                       "op",
                       "expected",
+                      "rationale",
                       "judge_output",
                       "passed",
                       "reason",
@@ -5674,6 +5697,17 @@
                       },
                       "expected": {
                         "description": "The golden value."
+                      },
+                      "rationale": {
+                        "anyOf": [
+                          {
+                            "description": "Why the case's check expects this value, at the run's test suite version.",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "judge_output": {
                         "description": "What the judge returned; NULL when it errored."
@@ -9161,6 +9195,1389 @@
         }
       }
     },
+    "/v1/projects/{projectId}/eval-backfills": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Start an eval backfill",
+        "description": "Label a time window of traces, sessions or conversations with judges, then add the targets that meet each rule to its dataset. Without rules the run only scores. Runs asynchronously and spends Judgment Units on targets the judges have not scored; preview the run first.",
+        "x-mcp": {
+          "tool": "start_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "judge_ids": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Judges whose production versions label the window; all must score the same kind of target"
+                  },
+                  "window_start": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Inclusive ISO 8601 start of the window, with UTC offset"
+                  },
+                  "window_end": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Exclusive ISO 8601 end of the window, with UTC offset; no later than now"
+                  },
+                  "trace_filter": {
+                    "description": "Root-span conditions a trace must match; trace judges only",
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["and", "or"]
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "items": {}
+                      }
+                    },
+                    "required": ["kind", "conditions"]
+                  },
+                  "environments": {
+                    "default": [],
+                    "description": "Only targets in these environments are listed and scored; omit for every environment",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "apply_judge_scope": {
+                    "default": false,
+                    "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The most targets to label, newest first"
+                  },
+                  "rescore": {
+                    "description": "Score every target again, including ones the judges already scored; spends Judgment Units on all of them",
+                    "type": "boolean"
+                  },
+                  "rules": {
+                    "default": [],
+                    "description": "Each rule adds the targets whose scores meet all its conditions to its dataset, once. Without rules the run only scores the window",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "dataset": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "dataset_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                }
+                              },
+                              "required": ["dataset_id"]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "new_dataset_name": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["new_dataset_name"]
+                            }
+                          ],
+                          "description": "An existing dataset with one column of the target kind, or the name of a dataset to create with one"
+                        },
+                        "conditions": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                "description": "One of the run judges"
+                              },
+                              "when": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "any"
+                                      }
+                                    },
+                                    "required": ["kind"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "binary"
+                                      },
+                                      "value": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": ["kind", "value"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "categorical"
+                                      },
+                                      "values": {
+                                        "minItems": 1,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    },
+                                    "required": ["kind", "values"]
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "numeric"
+                                      },
+                                      "operator": {
+                                        "type": "string",
+                                        "enum": ["lt", "lte", "eq", "gte", "gt"]
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      }
+                                    },
+                                    "required": ["kind", "operator", "value"]
+                                  }
+                                ],
+                                "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                              }
+                            },
+                            "required": ["judge_id", "when"]
+                          },
+                          "description": "Conditions a target must meet, all of them"
+                        }
+                      },
+                      "required": ["dataset", "conditions"]
+                    }
+                  }
+                },
+                "required": [
+                  "judge_ids",
+                  "window_start",
+                  "window_end",
+                  "max_targets"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "queued",
+                            "labelling",
+                            "curating",
+                            "completed",
+                            "failed",
+                            "cancelled"
+                          ]
+                        },
+                        "target_kind": {
+                          "type": "string",
+                          "enum": ["trace", "session", "conversation"],
+                          "description": "What every judge of the run scores"
+                        },
+                        "judges": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string"
+                              },
+                              "judge_name": {
+                                "type": "string"
+                              },
+                              "major_version": {
+                                "type": "number"
+                              },
+                              "minor_version": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "judge_id",
+                              "judge_name",
+                              "major_version",
+                              "minor_version"
+                            ]
+                          }
+                        },
+                        "window_start": {
+                          "type": "string"
+                        },
+                        "window_end": {
+                          "type": "string"
+                        },
+                        "trace_filter": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": ["and", "or"]
+                                },
+                                "conditions": {
+                                  "type": "array",
+                                  "items": {}
+                                }
+                              },
+                              "required": ["kind", "conditions"]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "environments": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Environments the run lists targets from; empty for every one"
+                        },
+                        "apply_judge_scope": {
+                          "type": "boolean",
+                          "description": "Whether each judge scores only targets in its online scope"
+                        },
+                        "max_targets": {
+                          "type": "number"
+                        },
+                        "counts": {
+                          "type": "object",
+                          "properties": {
+                            "selected": {
+                              "type": "number",
+                              "description": "Targets in the run"
+                            },
+                            "already_scored": {
+                              "type": "number",
+                              "description": "Judge and target pairs reused from existing scores"
+                            },
+                            "enqueued": {
+                              "type": "number",
+                              "description": "Judge and target pairs queued for scoring"
+                            },
+                            "scored": {
+                              "type": "number",
+                              "description": "Queued pairs that completed"
+                            },
+                            "failed": {
+                              "type": "number",
+                              "description": "Queued pairs that errored or were cancelled"
+                            }
+                          },
+                          "required": [
+                            "selected",
+                            "already_scored",
+                            "enqueued",
+                            "scored",
+                            "failed"
+                          ]
+                        },
+                        "rules": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "conditions": {
+                                "minItems": 1,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "judge_id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                      "description": "One of the run judges"
+                                    },
+                                    "when": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "any"
+                                            }
+                                          },
+                                          "required": ["kind"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "binary"
+                                            },
+                                            "value": {
+                                              "type": "boolean"
+                                            }
+                                          },
+                                          "required": ["kind", "value"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "categorical"
+                                            },
+                                            "values": {
+                                              "minItems": 1,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              }
+                                            }
+                                          },
+                                          "required": ["kind", "values"]
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "const": "numeric"
+                                            },
+                                            "operator": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lt",
+                                                "lte",
+                                                "eq",
+                                                "gte",
+                                                "gt"
+                                              ]
+                                            },
+                                            "value": {
+                                              "type": "number"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "operator",
+                                            "value"
+                                          ]
+                                        }
+                                      ],
+                                      "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                    }
+                                  },
+                                  "required": ["judge_id", "when"]
+                                },
+                                "description": "Conditions a target must meet, all of them"
+                              }
+                            },
+                            "required": ["dataset_id", "conditions"]
+                          }
+                        },
+                        "rule_results": {
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "dataset_id": {
+                                    "type": "string"
+                                  },
+                                  "matched": {
+                                    "type": "number",
+                                    "description": "Targets that met every condition"
+                                  },
+                                  "added": {
+                                    "type": "number",
+                                    "description": "Matched targets the dataset did not already hold"
+                                  }
+                                },
+                                "required": ["dataset_id", "matched", "added"]
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Null until curating ends"
+                        },
+                        "error": {
+                          "type": ["string", "null"]
+                        },
+                        "created_at": {
+                          "type": "string"
+                        },
+                        "completed_at": {
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status",
+                        "target_kind",
+                        "judges",
+                        "window_start",
+                        "window_end",
+                        "trace_filter",
+                        "environments",
+                        "apply_judge_scope",
+                        "max_targets",
+                        "counts",
+                        "rules",
+                        "rule_results",
+                        "error",
+                        "created_at",
+                        "completed_at"
+                      ]
+                    },
+                    "preview": {
+                      "type": "object",
+                      "properties": {
+                        "target_kind": {
+                          "type": "string",
+                          "enum": ["trace", "session", "conversation"],
+                          "description": "What every judge of the run scores"
+                        },
+                        "target_count": {
+                          "type": "number",
+                          "description": "Targets the run will label, at most max_targets. With apply_judge_scope it counts the judges' environment filters but not their run conditions, so it is an upper bound"
+                        },
+                        "more_in_window": {
+                          "type": "boolean",
+                          "description": "Whether the window holds more targets than max_targets"
+                        },
+                        "judges": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "judge_id": {
+                                "type": "string"
+                              },
+                              "judge_name": {
+                                "type": "string"
+                              },
+                              "estimated_judgment_units": {
+                                "description": "Upper bound; null when the judge has no recent runs. With apply_judge_scope it counts the judge's environment filter but not its run conditions",
+                                "type": ["number", "null"]
+                              }
+                            },
+                            "required": [
+                              "judge_id",
+                              "judge_name",
+                              "estimated_judgment_units"
+                            ]
+                          }
+                        },
+                        "estimated_judgment_units": {
+                          "description": "Upper bound assuming no existing scores are reused; null when any judge is unknown",
+                          "type": ["number", "null"]
+                        }
+                      },
+                      "required": [
+                        "target_kind",
+                        "target_count",
+                        "more_in_window",
+                        "judges",
+                        "estimated_judgment_units"
+                      ]
+                    }
+                  },
+                  "required": ["run", "preview"]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfills",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/{runId}": {
+      "get": {
+        "tags": ["V1"],
+        "summary": "Get an eval backfill",
+        "description": "Read an eval backfill: its status, labelling counts and, once curating ends, how many targets each rule matched and added to its dataset.",
+        "x-mcp": {
+          "tool": "get_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "example": "YOUR_RUN_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "labelling",
+                        "curating",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "major_version": {
+                            "type": "number"
+                          },
+                          "minor_version": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "major_version",
+                          "minor_version"
+                        ]
+                      }
+                    },
+                    "window_start": {
+                      "type": "string"
+                    },
+                    "window_end": {
+                      "type": "string"
+                    },
+                    "trace_filter": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["and", "or"]
+                            },
+                            "conditions": {
+                              "type": "array",
+                              "items": {}
+                            }
+                          },
+                          "required": ["kind", "conditions"]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "environments": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Environments the run lists targets from; empty for every one"
+                    },
+                    "apply_judge_scope": {
+                      "type": "boolean",
+                      "description": "Whether each judge scores only targets in its online scope"
+                    },
+                    "max_targets": {
+                      "type": "number"
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "selected": {
+                          "type": "number",
+                          "description": "Targets in the run"
+                        },
+                        "already_scored": {
+                          "type": "number",
+                          "description": "Judge and target pairs reused from existing scores"
+                        },
+                        "enqueued": {
+                          "type": "number",
+                          "description": "Judge and target pairs queued for scoring"
+                        },
+                        "scored": {
+                          "type": "number",
+                          "description": "Queued pairs that completed"
+                        },
+                        "failed": {
+                          "type": "number",
+                          "description": "Queued pairs that errored or were cancelled"
+                        }
+                      },
+                      "required": [
+                        "selected",
+                        "already_scored",
+                        "enqueued",
+                        "scored",
+                        "failed"
+                      ]
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "dataset_id": {
+                            "type": "string"
+                          },
+                          "conditions": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "judge_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                  "description": "One of the run judges"
+                                },
+                                "when": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "any"
+                                        }
+                                      },
+                                      "required": ["kind"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "binary"
+                                        },
+                                        "value": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": ["kind", "value"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "categorical"
+                                        },
+                                        "values": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": ["kind", "values"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "numeric"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lt",
+                                            "lte",
+                                            "eq",
+                                            "gte",
+                                            "gt"
+                                          ]
+                                        },
+                                        "value": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["kind", "operator", "value"]
+                                    }
+                                  ],
+                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                }
+                              },
+                              "required": ["judge_id", "when"]
+                            },
+                            "description": "Conditions a target must meet, all of them"
+                          }
+                        },
+                        "required": ["dataset_id", "conditions"]
+                      }
+                    },
+                    "rule_results": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "matched": {
+                                "type": "number",
+                                "description": "Targets that met every condition"
+                              },
+                              "added": {
+                                "type": "number",
+                                "description": "Matched targets the dataset did not already hold"
+                              }
+                            },
+                            "required": ["dataset_id", "matched", "added"]
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Null until curating ends"
+                    },
+                    "error": {
+                      "type": ["string", "null"]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "completed_at": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "target_kind",
+                    "judges",
+                    "window_start",
+                    "window_end",
+                    "trace_filter",
+                    "environments",
+                    "apply_judge_scope",
+                    "max_targets",
+                    "counts",
+                    "rules",
+                    "rule_results",
+                    "error",
+                    "created_at",
+                    "completed_at"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1ProjectsByProjectIdEval-backfillsByRunId",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/{runId}/cancel": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Cancel an eval backfill",
+        "description": "Stop an eval backfill. Evaluations that have not started are skipped; ones already scoring finish and are reused by a later run. Dataset rows already added stay. Its counts are as of the cancel. Poll get_eval_backfill for the final status.",
+        "x-mcp": {
+          "tool": "cancel_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "example": "YOUR_RUN_ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "labelling",
+                        "curating",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "major_version": {
+                            "type": "number"
+                          },
+                          "minor_version": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "major_version",
+                          "minor_version"
+                        ]
+                      }
+                    },
+                    "window_start": {
+                      "type": "string"
+                    },
+                    "window_end": {
+                      "type": "string"
+                    },
+                    "trace_filter": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["and", "or"]
+                            },
+                            "conditions": {
+                              "type": "array",
+                              "items": {}
+                            }
+                          },
+                          "required": ["kind", "conditions"]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "environments": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Environments the run lists targets from; empty for every one"
+                    },
+                    "apply_judge_scope": {
+                      "type": "boolean",
+                      "description": "Whether each judge scores only targets in its online scope"
+                    },
+                    "max_targets": {
+                      "type": "number"
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "selected": {
+                          "type": "number",
+                          "description": "Targets in the run"
+                        },
+                        "already_scored": {
+                          "type": "number",
+                          "description": "Judge and target pairs reused from existing scores"
+                        },
+                        "enqueued": {
+                          "type": "number",
+                          "description": "Judge and target pairs queued for scoring"
+                        },
+                        "scored": {
+                          "type": "number",
+                          "description": "Queued pairs that completed"
+                        },
+                        "failed": {
+                          "type": "number",
+                          "description": "Queued pairs that errored or were cancelled"
+                        }
+                      },
+                      "required": [
+                        "selected",
+                        "already_scored",
+                        "enqueued",
+                        "scored",
+                        "failed"
+                      ]
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "dataset_id": {
+                            "type": "string"
+                          },
+                          "conditions": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "judge_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                  "description": "One of the run judges"
+                                },
+                                "when": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "any"
+                                        }
+                                      },
+                                      "required": ["kind"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "binary"
+                                        },
+                                        "value": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": ["kind", "value"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "categorical"
+                                        },
+                                        "values": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": ["kind", "values"]
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "const": "numeric"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lt",
+                                            "lte",
+                                            "eq",
+                                            "gte",
+                                            "gt"
+                                          ]
+                                        },
+                                        "value": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["kind", "operator", "value"]
+                                    }
+                                  ],
+                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                }
+                              },
+                              "required": ["judge_id", "when"]
+                            },
+                            "description": "Conditions a target must meet, all of them"
+                          }
+                        },
+                        "required": ["dataset_id", "conditions"]
+                      }
+                    },
+                    "rule_results": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "dataset_id": {
+                                "type": "string"
+                              },
+                              "matched": {
+                                "type": "number",
+                                "description": "Targets that met every condition"
+                              },
+                              "added": {
+                                "type": "number",
+                                "description": "Matched targets the dataset did not already hold"
+                              }
+                            },
+                            "required": ["dataset_id", "matched", "added"]
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Null until curating ends"
+                    },
+                    "error": {
+                      "type": ["string", "null"]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "completed_at": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "target_kind",
+                    "judges",
+                    "window_start",
+                    "window_end",
+                    "trace_filter",
+                    "environments",
+                    "apply_judge_scope",
+                    "max_targets",
+                    "counts",
+                    "rules",
+                    "rule_results",
+                    "error",
+                    "created_at",
+                    "completed_at"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfillsByRunIdCancel",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/eval-backfills/preview": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Preview an eval backfill",
+        "description": "Count the targets an eval backfill would label and estimate its Judgment Units, without starting it. Pass the same environments and apply_judge_scope as the run. With apply_judge_scope, the count includes the judges' environment filters but not their run conditions, so it is an upper bound. Show this to the user before start_eval_backfill.",
+        "x-mcp": {
+          "tool": "preview_eval_backfill",
+          "toolset": "datasets"
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "judge_ids": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Judges whose production versions label the window; all must score the same kind of target"
+                  },
+                  "window_start": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Inclusive ISO 8601 start of the window, with UTC offset"
+                  },
+                  "window_end": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Exclusive ISO 8601 end of the window, with UTC offset; no later than now"
+                  },
+                  "trace_filter": {
+                    "description": "Root-span conditions a trace must match; trace judges only",
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["and", "or"]
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "items": {}
+                      }
+                    },
+                    "required": ["kind", "conditions"]
+                  },
+                  "environments": {
+                    "default": [],
+                    "description": "Only targets in these environments are listed and scored; omit for every environment",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "apply_judge_scope": {
+                    "default": false,
+                    "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The most targets to label, newest first"
+                  }
+                },
+                "required": [
+                  "judge_ids",
+                  "window_start",
+                  "window_end",
+                  "max_targets"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "target_kind": {
+                      "type": "string",
+                      "enum": ["trace", "session", "conversation"],
+                      "description": "What every judge of the run scores"
+                    },
+                    "target_count": {
+                      "type": "number",
+                      "description": "Targets the run will label, at most max_targets. With apply_judge_scope it counts the judges' environment filters but not their run conditions, so it is an upper bound"
+                    },
+                    "more_in_window": {
+                      "type": "boolean",
+                      "description": "Whether the window holds more targets than max_targets"
+                    },
+                    "judges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "judge_id": {
+                            "type": "string"
+                          },
+                          "judge_name": {
+                            "type": "string"
+                          },
+                          "estimated_judgment_units": {
+                            "description": "Upper bound; null when the judge has no recent runs. With apply_judge_scope it counts the judge's environment filter but not its run conditions",
+                            "type": ["number", "null"]
+                          }
+                        },
+                        "required": [
+                          "judge_id",
+                          "judge_name",
+                          "estimated_judgment_units"
+                        ]
+                      }
+                    },
+                    "estimated_judgment_units": {
+                      "description": "Upper bound assuming no existing scores are reused; null when any judge is unknown",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": [
+                    "target_kind",
+                    "target_count",
+                    "more_in_window",
+                    "judges",
+                    "estimated_judgment_units"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdEval-backfillsPreview",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/eval-queue/examples": {
       "post": {
         "tags": ["V1"],
@@ -10514,7 +11931,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Submit a customer judge result",
-        "description": "Submit a customer score for one trace or session under any judge. Resubmitting for the same judge and target replaces its current customer score. Each submission, including a retry, writes a new result row. Hosted results are preserved. Validates against the production version and derives attribution from the target.",
+        "description": "Submit a customer score for one trace, session, or conversation under any judge. Resubmitting for the same judge and target replaces its current customer score. Each submission, including a retry, writes a new result row. Hosted results are preserved. Validates against the production version and derives attribution from the target.",
         "parameters": [
           {
             "name": "projectId",
@@ -10564,6 +11981,21 @@
                               }
                             },
                             "required": ["type", "session_id"]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "conversation"
+                              },
+                              "conversation_id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 512
+                              }
+                            },
+                            "required": ["type", "conversation_id"]
                           }
                         ]
                       },
@@ -10613,6 +12045,21 @@
                               }
                             },
                             "required": ["type", "session_id"]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "conversation"
+                              },
+                              "conversation_id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 512
+                              }
+                            },
+                            "required": ["type", "conversation_id"]
                           }
                         ]
                       },
@@ -11325,7 +12772,7 @@
           "tool": "create_judge",
           "toolset": "judges"
         },
-        "description": "Create an Agent judge (wire value `prompt`), a Code judge (wire value `custom`), a deterministic judge with categorical outputs, or an external judge with executionMode external and binary, numeric, or categorical outputs, with its initial production version. Deterministic judges require two outputs ordered match, then miss. This call fixes the judge type for its lifetime. Agent judges require prompt configuration; Code judges require a base64-encoded tar.gz bundle and Python entrypoint metadata.",
+        "description": "Create an Agent judge (wire value `prompt`), a Code judge (wire value `custom`), a deterministic judge with categorical outputs, or an external judge with executionMode external and binary, numeric, or categorical outputs, with its initial production version. Deterministic judges require two outputs ordered match, then miss. This call fixes the judge type for its lifetime. Agent judges require prompt configuration; Code judges take a base64-encoded tar.gz bundle with Python entrypoint metadata, or functionSource: one Python file defining judge(example).",
         "parameters": [
           {
             "name": "projectId",
@@ -11871,502 +13318,971 @@
                             "description": "Code judge (wire value `custom`)"
                           },
                           "initialVersion": {
-                            "type": "object",
-                            "properties": {
-                              "actionConfig": {
-                                "anyOf": [
-                                  {
-                                    "type": "object",
-                                    "properties": {
-                                      "action_groups": {
-                                        "type": "array",
-                                        "items": {
-                                          "type": "object",
-                                          "properties": {
-                                            "id": {
-                                              "type": "string",
-                                              "minLength": 1
-                                            },
-                                            "name": {
-                                              "type": "string",
-                                              "description": "Action group display name; an empty string uses Action group 1, 2, etc."
-                                            },
-                                            "enabled": {
-                                              "type": "boolean"
-                                            },
-                                            "environment_names": {
-                                              "type": "array",
-                                              "items": {
-                                                "type": "string"
-                                              },
-                                              "description": "Empty runs the group in every environment"
-                                            },
-                                            "when": {
-                                              "oneOf": [
-                                                {
-                                                  "type": "object",
-                                                  "properties": {
-                                                    "kind": {
-                                                      "type": "string",
-                                                      "const": "any"
-                                                    }
-                                                  },
-                                                  "required": ["kind"]
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "actionConfig": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "action_groups": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "minLength": 1
                                                 },
-                                                {
-                                                  "type": "object",
-                                                  "properties": {
-                                                    "kind": {
-                                                      "type": "string",
-                                                      "const": "binary"
-                                                    },
-                                                    "value": {
-                                                      "type": "boolean"
-                                                    }
-                                                  },
-                                                  "required": ["kind", "value"]
+                                                "name": {
+                                                  "type": "string",
+                                                  "description": "Action group display name; an empty string uses Action group 1, 2, etc."
                                                 },
-                                                {
-                                                  "type": "object",
-                                                  "properties": {
-                                                    "kind": {
-                                                      "type": "string",
-                                                      "const": "categorical"
-                                                    },
-                                                    "values": {
-                                                      "minItems": 1,
-                                                      "type": "array",
-                                                      "items": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      }
-                                                    }
-                                                  },
-                                                  "required": ["kind", "values"]
+                                                "enabled": {
+                                                  "type": "boolean"
                                                 },
-                                                {
-                                                  "type": "object",
-                                                  "properties": {
-                                                    "kind": {
-                                                      "type": "string",
-                                                      "const": "numeric"
+                                                "environment_names": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  },
+                                                  "description": "Empty runs the group in every environment"
+                                                },
+                                                "when": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "any"
+                                                        }
+                                                      },
+                                                      "required": ["kind"]
                                                     },
-                                                    "operator": {
-                                                      "type": "string",
-                                                      "enum": [
-                                                        "lt",
-                                                        "lte",
-                                                        "eq",
-                                                        "gte",
-                                                        "gt"
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "binary"
+                                                        },
+                                                        "value": {
+                                                          "type": "boolean"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "value"
                                                       ]
                                                     },
-                                                    "value": {
-                                                      "type": "number"
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "categorical"
+                                                        },
+                                                        "values": {
+                                                          "minItems": 1,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          }
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "values"
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "numeric"
+                                                        },
+                                                        "operator": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "lt",
+                                                            "lte",
+                                                            "eq",
+                                                            "gte",
+                                                            "gt"
+                                                          ]
+                                                        },
+                                                        "value": {
+                                                          "type": "number"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "operator",
+                                                        "value"
+                                                      ]
+                                                    }
+                                                  ],
+                                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                                },
+                                                "frequency": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "count": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 9007199254740991
+                                                    },
+                                                    "window_seconds": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 9007199254740991
                                                     }
                                                   },
                                                   "required": [
-                                                    "kind",
-                                                    "operator",
-                                                    "value"
+                                                    "count",
+                                                    "window_seconds"
                                                   ]
-                                                }
-                                              ],
-                                              "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
-                                            },
-                                            "frequency": {
-                                              "type": "object",
-                                              "properties": {
-                                                "count": {
+                                                },
+                                                "cooldown_seconds": {
                                                   "type": "integer",
-                                                  "minimum": 1,
+                                                  "minimum": 0,
                                                   "maximum": 9007199254740991
                                                 },
-                                                "window_seconds": {
-                                                  "type": "integer",
-                                                  "minimum": 1,
-                                                  "maximum": 9007199254740991
+                                                "actions": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "oneOf": [
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "webhook"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "url": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "secret": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "url",
+                                                              "secret"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ],
+                                                        "description": "Signed HTTPS webhook; requires the automation_webhooks feature flag."
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "email"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "email_address": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "email_address"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "slack"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "team_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "channel_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "message": {
+                                                                "type": "string"
+                                                              },
+                                                              "custom_attribute_keys": {
+                                                                "type": "array",
+                                                                "items": {
+                                                                  "type": "string",
+                                                                  "minLength": 1
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "dataset"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "dataset_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "dataset_id"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "run_behavior"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "judge_ids": {
+                                                                "minItems": 1,
+                                                                "type": "array",
+                                                                "items": {
+                                                                  "type": "string",
+                                                                  "minLength": 1
+                                                                }
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "judge_ids"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
                                                 }
                                               },
                                               "required": [
-                                                "count",
-                                                "window_seconds"
+                                                "id",
+                                                "name",
+                                                "enabled",
+                                                "environment_names",
+                                                "when",
+                                                "frequency",
+                                                "cooldown_seconds",
+                                                "actions"
                                               ]
-                                            },
-                                            "cooldown_seconds": {
-                                              "type": "integer",
-                                              "minimum": 0,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "actions": {
-                                              "type": "array",
-                                              "items": {
-                                                "oneOf": [
-                                                  {
-                                                    "type": "object",
-                                                    "properties": {
-                                                      "id": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      },
-                                                      "enabled": {
-                                                        "type": "boolean"
-                                                      },
-                                                      "type": {
-                                                        "type": "string",
-                                                        "const": "webhook"
-                                                      },
-                                                      "config": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                          "url": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          },
-                                                          "secret": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          }
-                                                        },
-                                                        "required": [
-                                                          "url",
-                                                          "secret"
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "id",
-                                                      "enabled",
-                                                      "type",
-                                                      "config"
-                                                    ],
-                                                    "description": "Signed HTTPS webhook; requires the automation_webhooks feature flag."
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "properties": {
-                                                      "id": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      },
-                                                      "enabled": {
-                                                        "type": "boolean"
-                                                      },
-                                                      "type": {
-                                                        "type": "string",
-                                                        "const": "email"
-                                                      },
-                                                      "config": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                          "email_address": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          }
-                                                        },
-                                                        "required": [
-                                                          "email_address"
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "id",
-                                                      "enabled",
-                                                      "type",
-                                                      "config"
-                                                    ]
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "properties": {
-                                                      "id": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      },
-                                                      "enabled": {
-                                                        "type": "boolean"
-                                                      },
-                                                      "type": {
-                                                        "type": "string",
-                                                        "const": "slack"
-                                                      },
-                                                      "config": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                          "team_id": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          },
-                                                          "channel_id": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          },
-                                                          "message": {
-                                                            "type": "string"
-                                                          },
-                                                          "custom_attribute_keys": {
-                                                            "type": "array",
-                                                            "items": {
-                                                              "type": "string",
-                                                              "minLength": 1
-                                                            }
-                                                          }
-                                                        }
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "id",
-                                                      "enabled",
-                                                      "type",
-                                                      "config"
-                                                    ]
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "properties": {
-                                                      "id": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      },
-                                                      "enabled": {
-                                                        "type": "boolean"
-                                                      },
-                                                      "type": {
-                                                        "type": "string",
-                                                        "const": "dataset"
-                                                      },
-                                                      "config": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                          "dataset_id": {
-                                                            "type": "string",
-                                                            "minLength": 1
-                                                          }
-                                                        },
-                                                        "required": [
-                                                          "dataset_id"
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "id",
-                                                      "enabled",
-                                                      "type",
-                                                      "config"
-                                                    ]
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "properties": {
-                                                      "id": {
-                                                        "type": "string",
-                                                        "minLength": 1
-                                                      },
-                                                      "enabled": {
-                                                        "type": "boolean"
-                                                      },
-                                                      "type": {
-                                                        "type": "string",
-                                                        "const": "run_behavior"
-                                                      },
-                                                      "config": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                          "judge_ids": {
-                                                            "minItems": 1,
-                                                            "type": "array",
-                                                            "items": {
-                                                              "type": "string",
-                                                              "minLength": 1
-                                                            }
-                                                          }
-                                                        },
-                                                        "required": [
-                                                          "judge_ids"
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "id",
-                                                      "enabled",
-                                                      "type",
-                                                      "config"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
                                             }
-                                          },
-                                          "required": [
-                                            "id",
-                                            "name",
-                                            "enabled",
-                                            "environment_names",
-                                            "when",
-                                            "frequency",
-                                            "cooldown_seconds",
-                                            "actions"
-                                          ]
-                                        }
-                                      }
-                                    },
-                                    "required": ["action_groups"]
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
-                                ]
-                              },
-                              "scoreType": {
-                                "type": "string",
-                                "const": "categorical"
-                              },
-                              "outputs": {
-                                "minItems": 2,
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "name": {
-                                      "type": "string"
-                                    },
-                                    "description": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": ["name", "description"]
-                                }
-                              },
-                              "advancedSettings": {
-                                "type": "object",
-                                "properties": {
-                                  "online_environment_names": {
-                                    "anyOf": [
-                                      {
-                                        "type": "array",
-                                        "items": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "null leaves on-demand evaluation unconfigured; online evaluation requires [] for All or selected names."
-                                  },
-                                  "online_evaluation_mode": {
-                                    "type": "string",
-                                    "enum": ["continuous", "on_demand"],
-                                    "description": "continuous checks new traces; on_demand checks only traces evaluations are requested on. Both apply environments, run conditions, and sampling."
-                                  },
-                                  "online_sampling_rate": {
-                                    "type": "number",
-                                    "minimum": 0,
-                                    "maximum": 100,
-                                    "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
-                                  },
-                                  "online_span_triggers": {
-                                    "type": "object",
-                                    "properties": {
-                                      "kind": {
-                                        "type": "string",
-                                        "enum": ["and", "or"]
-                                      },
-                                      "conditions": {
-                                        "type": "array",
-                                        "items": {}
-                                      }
-                                    },
-                                    "required": ["kind", "conditions"]
-                                  },
-                                  "online_session_scoring": {
-                                    "type": "boolean"
-                                  },
-                                  "session_evaluation_count_enabled": {
-                                    "type": ["boolean", "null"]
-                                  },
-                                  "session_evaluation_idle_enabled": {
-                                    "type": ["boolean", "null"]
-                                  },
-                                  "session_evaluation_min_candidate_traces": {
-                                    "type": ["number", "null"]
-                                  },
-                                  "session_evaluation_max_wait_minutes": {
-                                    "anyOf": [
-                                      {
-                                        "type": "number",
-                                        "minimum": 1
+                                          }
+                                        },
+                                        "required": ["action_groups"]
                                       },
                                       {
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "scoreType": {
+                                    "type": "string",
+                                    "const": "categorical"
+                                  },
+                                  "outputs": {
+                                    "minItems": 2,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["name", "description"]
+                                    }
+                                  },
+                                  "advancedSettings": {
+                                    "type": "object",
+                                    "properties": {
+                                      "online_environment_names": {
+                                        "anyOf": [
+                                          {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "null leaves on-demand evaluation unconfigured; online evaluation requires [] for All or selected names."
+                                      },
+                                      "online_evaluation_mode": {
+                                        "type": "string",
+                                        "enum": ["continuous", "on_demand"],
+                                        "description": "continuous checks new traces; on_demand checks only traces evaluations are requested on. Both apply environments, run conditions, and sampling."
+                                      },
+                                      "online_sampling_rate": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 100,
+                                        "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
+                                      },
+                                      "online_span_triggers": {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": ["and", "or"]
+                                          },
+                                          "conditions": {
+                                            "type": "array",
+                                            "items": {}
+                                          }
+                                        },
+                                        "required": ["kind", "conditions"]
+                                      },
+                                      "online_session_scoring": {
+                                        "type": "boolean"
+                                      },
+                                      "session_evaluation_count_enabled": {
+                                        "type": ["boolean", "null"]
+                                      },
+                                      "session_evaluation_idle_enabled": {
+                                        "type": ["boolean", "null"]
+                                      },
+                                      "session_evaluation_min_candidate_traces": {
+                                        "type": ["number", "null"]
+                                      },
+                                      "session_evaluation_max_wait_minutes": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 1
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "online_environment_names",
+                                      "online_evaluation_mode",
+                                      "online_sampling_rate",
+                                      "online_span_triggers",
+                                      "online_session_scoring"
+                                    ]
+                                  }
+                                },
+                                "required": ["scoreType", "outputs"]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "actionConfig": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "action_groups": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "name": {
+                                                  "type": "string",
+                                                  "description": "Action group display name; an empty string uses Action group 1, 2, etc."
+                                                },
+                                                "enabled": {
+                                                  "type": "boolean"
+                                                },
+                                                "environment_names": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  },
+                                                  "description": "Empty runs the group in every environment"
+                                                },
+                                                "when": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "any"
+                                                        }
+                                                      },
+                                                      "required": ["kind"]
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "binary"
+                                                        },
+                                                        "value": {
+                                                          "type": "boolean"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "value"
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "categorical"
+                                                        },
+                                                        "values": {
+                                                          "minItems": 1,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          }
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "values"
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "const": "numeric"
+                                                        },
+                                                        "operator": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "lt",
+                                                            "lte",
+                                                            "eq",
+                                                            "gte",
+                                                            "gt"
+                                                          ]
+                                                        },
+                                                        "value": {
+                                                          "type": "number"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "operator",
+                                                        "value"
+                                                      ]
+                                                    }
+                                                  ],
+                                                  "description": "Judge result that runs the group. Categorical groups run when the result is any listed output name."
+                                                },
+                                                "frequency": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "count": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 9007199254740991
+                                                    },
+                                                    "window_seconds": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 9007199254740991
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "count",
+                                                    "window_seconds"
+                                                  ]
+                                                },
+                                                "cooldown_seconds": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "actions": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "oneOf": [
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "webhook"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "url": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "secret": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "url",
+                                                              "secret"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ],
+                                                        "description": "Signed HTTPS webhook; requires the automation_webhooks feature flag."
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "email"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "email_address": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "email_address"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "slack"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "team_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "channel_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              "message": {
+                                                                "type": "string"
+                                                              },
+                                                              "custom_attribute_keys": {
+                                                                "type": "array",
+                                                                "items": {
+                                                                  "type": "string",
+                                                                  "minLength": 1
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "dataset"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "dataset_id": {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "dataset_id"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          "enabled": {
+                                                            "type": "boolean"
+                                                          },
+                                                          "type": {
+                                                            "type": "string",
+                                                            "const": "run_behavior"
+                                                          },
+                                                          "config": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                              "judge_ids": {
+                                                                "minItems": 1,
+                                                                "type": "array",
+                                                                "items": {
+                                                                  "type": "string",
+                                                                  "minLength": 1
+                                                                }
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "judge_ids"
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "enabled",
+                                                          "type",
+                                                          "config"
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "name",
+                                                "enabled",
+                                                "environment_names",
+                                                "when",
+                                                "frequency",
+                                                "cooldown_seconds",
+                                                "actions"
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        "required": ["action_groups"]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "scoreType": {
+                                    "type": "string",
+                                    "enum": ["binary", "numeric"]
+                                  },
+                                  "advancedSettings": {
+                                    "type": "object",
+                                    "properties": {
+                                      "online_environment_names": {
+                                        "anyOf": [
+                                          {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "null leaves on-demand evaluation unconfigured; online evaluation requires [] for All or selected names."
+                                      },
+                                      "online_evaluation_mode": {
+                                        "type": "string",
+                                        "enum": ["continuous", "on_demand"],
+                                        "description": "continuous checks new traces; on_demand checks only traces evaluations are requested on. Both apply environments, run conditions, and sampling."
+                                      },
+                                      "online_sampling_rate": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 100,
+                                        "description": "Percent of matching traces (or sessions, with session scoring on) scored, including evaluations requested on traces."
+                                      },
+                                      "online_span_triggers": {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": ["and", "or"]
+                                          },
+                                          "conditions": {
+                                            "type": "array",
+                                            "items": {}
+                                          }
+                                        },
+                                        "required": ["kind", "conditions"]
+                                      },
+                                      "online_session_scoring": {
+                                        "type": "boolean"
+                                      },
+                                      "session_evaluation_count_enabled": {
+                                        "type": ["boolean", "null"]
+                                      },
+                                      "session_evaluation_idle_enabled": {
+                                        "type": ["boolean", "null"]
+                                      },
+                                      "session_evaluation_min_candidate_traces": {
+                                        "type": ["number", "null"]
+                                      },
+                                      "session_evaluation_max_wait_minutes": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 1
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "online_environment_names",
+                                      "online_evaluation_mode",
+                                      "online_sampling_rate",
+                                      "online_span_triggers",
+                                      "online_session_scoring"
+                                    ]
+                                  }
+                                },
+                                "required": ["scoreType"]
+                              }
+                            ],
+                            "description": "Categorical with at least two outputs. A function judge (config.functionSource) may instead be binary or numeric, with no outputs."
+                          },
+                          "config": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "bundleBase64": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1398104,
+                                    "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
+                                  },
+                                  "entrypointPath": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Path to the Python entrypoint inside the tar.gz bundle"
+                                  },
+                                  "requirementsPath": {
+                                    "description": "Optional requirements file path inside the bundle",
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "className": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Python scorer class name exported by the entrypoint"
+                                  },
+                                  "scorerType": {
+                                    "description": "Input format expected by the Code judge. Defaults to 'example'.",
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": ["example", "trace"]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "sdkVersion": {
+                                    "default": 4,
+                                    "type": "integer",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991,
+                                    "description": "judgeval SDK major version targeted by the Code judge"
+                                  },
+                                  "description": {
+                                    "description": "Description stored on the Code judge version",
+                                    "type": ["string", "null"]
                                   }
                                 },
                                 "required": [
-                                  "online_environment_names",
-                                  "online_evaluation_mode",
-                                  "online_sampling_rate",
-                                  "online_span_triggers",
-                                  "online_session_scoring"
+                                  "bundleBase64",
+                                  "entrypointPath",
+                                  "className"
                                 ]
-                              }
-                            },
-                            "required": ["scoreType", "outputs"]
-                          },
-                          "config": {
-                            "type": "object",
-                            "properties": {
-                              "bundleBase64": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 1398104,
-                                "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
                               },
-                              "entrypointPath": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "Path to the Python entrypoint inside the tar.gz bundle"
-                              },
-                              "requirementsPath": {
-                                "description": "Optional requirements file path inside the bundle",
-                                "type": "string",
-                                "minLength": 1
-                              },
-                              "className": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "Python scorer class name exported by the entrypoint"
-                              },
-                              "scorerType": {
-                                "description": "Input format expected by the Code judge. Defaults to 'example'.",
-                                "anyOf": [
-                                  {
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "functionSource": {
                                     "type": "string",
-                                    "enum": ["example", "trace"]
+                                    "minLength": 1,
+                                    "maxLength": 1048576,
+                                    "description": "One Python file defining judge(example), run in Monty. example holds the example's fields, plus example['trace']['spans'] for a trace judge or example['conversation'] (the conversation's model calls and items in order) when conversation is true. Return a value matching the judge's outputs, or a dict with value and optional reason. No classes with inheritance, del, or third-party packages; it is checked at upload."
                                   },
-                                  {
-                                    "type": "null"
+                                  "description": {
+                                    "description": "Description stored on the Code judge version",
+                                    "type": ["string", "null"]
                                   }
-                                ]
-                              },
-                              "sdkVersion": {
-                                "default": 4,
-                                "type": "integer",
-                                "exclusiveMinimum": 0,
-                                "maximum": 9007199254740991,
-                                "description": "judgeval SDK major version targeted by the Code judge"
-                              },
-                              "description": {
-                                "description": "Description stored on the Code judge version",
-                                "type": ["string", "null"]
+                                },
+                                "required": ["functionSource"]
                               }
-                            },
-                            "required": [
-                              "bundleBase64",
-                              "entrypointPath",
-                              "className"
                             ]
+                          },
+                          "conversation": {
+                            "description": "true grades the whole conversation; false or omitted grades one trace. Grading conversations needs conversations enabled for the organization. Fixed for the judge’s lifetime.",
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -12975,7 +14891,7 @@
           "tool": "update_judge",
           "toolset": "judges"
         },
-        "description": "Update a judge description and/or create one complete immutable judge version. A new version requires an explicit target version, the existing judge and score types, a complete implementation config, outputs, and monitoring-settings snapshot. Categorical outputs may reference existing labels by ID or define new labels. Code judge versions take a base64-encoded tar.gz bundle, or a sourceVersion whose stored code to reuse. Alternatively, newVersionFromSource copies sourceVersion and changes only the fields you set. Set promoteToProduction to make the new version production; latest is inferred automatically. Judge and score types cannot change.",
+        "description": "Update a judge description and/or create one complete immutable judge version. A new version requires an explicit target version, the existing judge and score types, a complete implementation config, outputs, and monitoring-settings snapshot. Categorical outputs may reference existing labels by ID or define new labels. Code judge versions take a base64-encoded tar.gz bundle, functionSource (one Python file defining judge(example)), or a sourceVersion whose stored code to reuse. Alternatively, newVersionFromSource copies sourceVersion and changes only the fields you set. Set promoteToProduction to make the new version production; latest is inferred automatically. Judge and score types cannot change.",
         "parameters": [
           {
             "name": "projectId",
@@ -15045,57 +16961,77 @@
                                   "config": {
                                     "anyOf": [
                                       {
-                                        "type": "object",
-                                        "properties": {
-                                          "bundleBase64": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "maxLength": 1398104,
-                                            "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
-                                          },
-                                          "entrypointPath": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Path to the Python entrypoint inside the tar.gz bundle"
-                                          },
-                                          "requirementsPath": {
-                                            "description": "Optional requirements file path inside the bundle",
-                                            "type": "string",
-                                            "minLength": 1
-                                          },
-                                          "className": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Python scorer class name exported by the entrypoint"
-                                          },
-                                          "scorerType": {
-                                            "description": "Input format expected by the Code judge. Defaults to 'example'.",
-                                            "anyOf": [
-                                              {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "bundleBase64": {
                                                 "type": "string",
-                                                "enum": ["example", "trace"]
+                                                "minLength": 1,
+                                                "maxLength": 1398104,
+                                                "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
                                               },
-                                              {
-                                                "type": "null"
+                                              "entrypointPath": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Path to the Python entrypoint inside the tar.gz bundle"
+                                              },
+                                              "requirementsPath": {
+                                                "description": "Optional requirements file path inside the bundle",
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "className": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Python scorer class name exported by the entrypoint"
+                                              },
+                                              "scorerType": {
+                                                "description": "Input format expected by the Code judge. Defaults to 'example'.",
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "enum": ["example", "trace"]
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "sdkVersion": {
+                                                "default": 4,
+                                                "type": "integer",
+                                                "exclusiveMinimum": 0,
+                                                "maximum": 9007199254740991,
+                                                "description": "judgeval SDK major version targeted by the Code judge"
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
                                               }
+                                            },
+                                            "required": [
+                                              "bundleBase64",
+                                              "entrypointPath",
+                                              "className"
                                             ]
                                           },
-                                          "sdkVersion": {
-                                            "default": 4,
-                                            "type": "integer",
-                                            "exclusiveMinimum": 0,
-                                            "maximum": 9007199254740991,
-                                            "description": "judgeval SDK major version targeted by the Code judge"
-                                          },
-                                          "description": {
-                                            "description": "Description stored on the Code judge version",
-                                            "type": ["string", "null"]
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "functionSource": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 1048576,
+                                                "description": "One Python file defining judge(example), run in Monty. example holds the example's fields, plus example['trace']['spans'] for a trace judge or example['conversation'] (the conversation's model calls and items in order) when conversation is true. Return a value matching the judge's outputs, or a dict with value and optional reason. No classes with inheritance, del, or third-party packages; it is checked at upload."
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
+                                              }
+                                            },
+                                            "required": ["functionSource"]
                                           }
-                                        },
-                                        "required": [
-                                          "bundleBase64",
-                                          "entrypointPath",
-                                          "className"
                                         ]
                                       },
                                       {
@@ -15598,57 +17534,77 @@
                                   "config": {
                                     "anyOf": [
                                       {
-                                        "type": "object",
-                                        "properties": {
-                                          "bundleBase64": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "maxLength": 1398104,
-                                            "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
-                                          },
-                                          "entrypointPath": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Path to the Python entrypoint inside the tar.gz bundle"
-                                          },
-                                          "requirementsPath": {
-                                            "description": "Optional requirements file path inside the bundle",
-                                            "type": "string",
-                                            "minLength": 1
-                                          },
-                                          "className": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Python scorer class name exported by the entrypoint"
-                                          },
-                                          "scorerType": {
-                                            "description": "Input format expected by the Code judge. Defaults to 'example'.",
-                                            "anyOf": [
-                                              {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "bundleBase64": {
                                                 "type": "string",
-                                                "enum": ["example", "trace"]
+                                                "minLength": 1,
+                                                "maxLength": 1398104,
+                                                "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
                                               },
-                                              {
-                                                "type": "null"
+                                              "entrypointPath": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Path to the Python entrypoint inside the tar.gz bundle"
+                                              },
+                                              "requirementsPath": {
+                                                "description": "Optional requirements file path inside the bundle",
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "className": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Python scorer class name exported by the entrypoint"
+                                              },
+                                              "scorerType": {
+                                                "description": "Input format expected by the Code judge. Defaults to 'example'.",
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "enum": ["example", "trace"]
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "sdkVersion": {
+                                                "default": 4,
+                                                "type": "integer",
+                                                "exclusiveMinimum": 0,
+                                                "maximum": 9007199254740991,
+                                                "description": "judgeval SDK major version targeted by the Code judge"
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
                                               }
+                                            },
+                                            "required": [
+                                              "bundleBase64",
+                                              "entrypointPath",
+                                              "className"
                                             ]
                                           },
-                                          "sdkVersion": {
-                                            "default": 4,
-                                            "type": "integer",
-                                            "exclusiveMinimum": 0,
-                                            "maximum": 9007199254740991,
-                                            "description": "judgeval SDK major version targeted by the Code judge"
-                                          },
-                                          "description": {
-                                            "description": "Description stored on the Code judge version",
-                                            "type": ["string", "null"]
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "functionSource": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 1048576,
+                                                "description": "One Python file defining judge(example), run in Monty. example holds the example's fields, plus example['trace']['spans'] for a trace judge or example['conversation'] (the conversation's model calls and items in order) when conversation is true. Return a value matching the judge's outputs, or a dict with value and optional reason. No classes with inheritance, del, or third-party packages; it is checked at upload."
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
+                                              }
+                                            },
+                                            "required": ["functionSource"]
                                           }
-                                        },
-                                        "required": [
-                                          "bundleBase64",
-                                          "entrypointPath",
-                                          "className"
                                         ]
                                       },
                                       {
@@ -16151,57 +18107,77 @@
                                   "config": {
                                     "anyOf": [
                                       {
-                                        "type": "object",
-                                        "properties": {
-                                          "bundleBase64": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "maxLength": 1398104,
-                                            "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
-                                          },
-                                          "entrypointPath": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Path to the Python entrypoint inside the tar.gz bundle"
-                                          },
-                                          "requirementsPath": {
-                                            "description": "Optional requirements file path inside the bundle",
-                                            "type": "string",
-                                            "minLength": 1
-                                          },
-                                          "className": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "description": "Python scorer class name exported by the entrypoint"
-                                          },
-                                          "scorerType": {
-                                            "description": "Input format expected by the Code judge. Defaults to 'example'.",
-                                            "anyOf": [
-                                              {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "bundleBase64": {
                                                 "type": "string",
-                                                "enum": ["example", "trace"]
+                                                "minLength": 1,
+                                                "maxLength": 1398104,
+                                                "description": "Base64-encoded tar.gz bundle. Decoded size must be at most 1 MiB."
                                               },
-                                              {
-                                                "type": "null"
+                                              "entrypointPath": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Path to the Python entrypoint inside the tar.gz bundle"
+                                              },
+                                              "requirementsPath": {
+                                                "description": "Optional requirements file path inside the bundle",
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "className": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Python scorer class name exported by the entrypoint"
+                                              },
+                                              "scorerType": {
+                                                "description": "Input format expected by the Code judge. Defaults to 'example'.",
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "enum": ["example", "trace"]
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "sdkVersion": {
+                                                "default": 4,
+                                                "type": "integer",
+                                                "exclusiveMinimum": 0,
+                                                "maximum": 9007199254740991,
+                                                "description": "judgeval SDK major version targeted by the Code judge"
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
                                               }
+                                            },
+                                            "required": [
+                                              "bundleBase64",
+                                              "entrypointPath",
+                                              "className"
                                             ]
                                           },
-                                          "sdkVersion": {
-                                            "default": 4,
-                                            "type": "integer",
-                                            "exclusiveMinimum": 0,
-                                            "maximum": 9007199254740991,
-                                            "description": "judgeval SDK major version targeted by the Code judge"
-                                          },
-                                          "description": {
-                                            "description": "Description stored on the Code judge version",
-                                            "type": ["string", "null"]
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "functionSource": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 1048576,
+                                                "description": "One Python file defining judge(example), run in Monty. example holds the example's fields, plus example['trace']['spans'] for a trace judge or example['conversation'] (the conversation's model calls and items in order) when conversation is true. Return a value matching the judge's outputs, or a dict with value and optional reason. No classes with inheritance, del, or third-party packages; it is checked at upload."
+                                              },
+                                              "description": {
+                                                "description": "Description stored on the Code judge version",
+                                                "type": ["string", "null"]
+                                              }
+                                            },
+                                            "required": ["functionSource"]
                                           }
-                                        },
-                                        "required": [
-                                          "bundleBase64",
-                                          "entrypointPath",
-                                          "className"
                                         ]
                                       },
                                       {
@@ -17449,7 +19425,7 @@
                             }
                           },
                           "config": {
-                            "description": "Only the fields to change, from the judge type's fields: prompt, description, reasoningLevel, minScore, maxScore for Agent judges; expression for deterministic judges. Code judges: omit to reuse the stored bundle; to upload new code, set bundleBase64, entrypointPath, and className.",
+                            "description": "Only the fields to change, from the judge type's fields: prompt, description, reasoningLevel, minScore, maxScore for Agent judges; expression for deterministic judges. Code judges: omit to reuse the stored code; to upload new code, set functionSource, or bundleBase64, entrypointPath, and className.",
                             "type": "object",
                             "properties": {
                               "prompt": {
@@ -17505,6 +19481,12 @@
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991,
                                 "description": "judgeval SDK major version targeted by the Code judge"
+                              },
+                              "functionSource": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1048576,
+                                "description": "One Python file defining judge(example), run in Monty. example holds the example's fields, plus example['trace']['spans'] for a trace judge or example['conversation'] (the conversation's model calls and items in order) when conversation is true. Return a value matching the judge's outputs, or a dict with value and optional reason. No classes with inheritance, del, or third-party packages; it is checked at upload."
                               },
                               "expression": {}
                             }
@@ -18125,9 +20107,11 @@
                               "unsupported_judge_type",
                               "unsupported_output_type",
                               "missing_categorical_outputs",
-                              "session_scope"
+                              "session_scope",
+                              "uses_connections"
                             ]
-                          }
+                          },
+                          "description": "Configuration incompatibilities. uses_connections means the judge uses selected connections with both connection feature flags enabled; extracted trace evidence cannot replace checks against connected systems."
                         }
                       },
                       "required": [
@@ -19230,6 +21214,10 @@
                                 "sdk_version": {
                                   "type": "number"
                                 },
+                                "function_source": {
+                                  "description": "A function judge's Python source, defining judge(example); null for a class judge.",
+                                  "type": ["string", "null"]
+                                },
                                 "code_url": {
                                   "description": "Presigned tar.gz bundle URL, present only when include_code_url is true. Download promptly; the URL lasts at most 55 minutes. Extract the archive to read individual source files.",
                                   "type": "string",
@@ -19243,7 +21231,8 @@
                                 "entrypoint_path",
                                 "requirements_path",
                                 "scorer_type",
-                                "sdk_version"
+                                "sdk_version",
+                                "function_source"
                               ]
                             }
                           },
@@ -27642,8 +29631,9 @@
     "/v1/projects/{projectId}/traces/evaluate": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate stored traces",
-        "description": "Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
+        "description": "Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations. Request evaluation of specific stored traces with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown trace IDs or judge names.",
         "x-mcp": {
           "tool": "evaluate_traces",
           "toolset": "traces"
@@ -27790,8 +29780,9 @@
     "/v1/projects/{projectId}/traces/evaluate-all": {
       "post": {
         "tags": ["V1"],
+        "deprecated": true,
         "summary": "Evaluate recent traces",
-        "description": "Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
+        "description": "Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations. Request evaluation of the most recent traces across all time (up to limit of 1000, default 100) with current production judges, optionally restricted to named judges. A judge skips traces its current version already scored unless rescore is true. Evaluation is asynchronous and costs JUs. Each judge type is checked against its own usage limit; the response lists admitted and skipped judges per trace and any unknown judge names.",
         "x-mcp": {
           "tool": "evaluate_all_traces",
           "toolset": "traces"

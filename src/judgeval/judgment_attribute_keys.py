@@ -7,7 +7,6 @@ class AttributeKeys(str, Enum):
     JUDGMENT_SPAN_KIND = "judgment.span_kind"
     JUDGMENT_INPUT = "judgment.input"
     JUDGMENT_OUTPUT = "judgment.output"
-    JUDGMENT_OFFLINE_MODE = "judgment.offline_mode"
     JUDGMENT_UPDATE_ID = "judgment.update_id"
     JUDGMENT_CUSTOMER_ID = "judgment.customer_id"
     JUDGMENT_CUSTOMER_USER_ID = "judgment.customer_user_id"

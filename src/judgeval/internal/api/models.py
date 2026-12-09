@@ -1327,6 +1327,7 @@ class TestCaseExpected(TypedDict, closed=True):
     judge_minor_version: float
     op: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in"]
     expected: Any
+    rationale: NotRequired[str]
 
 
 class TestCase(TypedDict):
@@ -1352,6 +1353,7 @@ class TestCaseInputExpected(TypedDict, closed=True):
     judge_minor_version: float
     op: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in"]
     expected: Any
+    rationale: NotRequired[str]
 
 
 class TestCaseInput(TypedDict, closed=True):
@@ -1442,6 +1444,7 @@ class TestResultsResponseResultCheck(TypedDict):
     judge_minor_version: float
     op: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in"]
     expected: Any
+    rationale: str | None
     judge_output: Any
     passed: bool
     reason: str | None
@@ -1465,6 +1468,7 @@ class TestResultsResponseResultPendingCheck(TypedDict):
 class TestResultsResponseResult(TypedDict):
     case_id: str
     trace_id: str | None
+    conversation_id: str | None
     scored_at: str | None
     passed: bool | None
     checks: list[TestResultsResponseResultCheck]
@@ -1881,6 +1885,378 @@ class RemoveExamplesFromDatasetResponse(TypedDict):
     version_created: float
 
 
+StartEvalBackfillRequestJudgeId: TypeAlias = str
+
+
+class StartEvalBackfillRequestTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class StartEvalBackfillRequestRuleDataset(TypedDict):
+    dataset_id: str
+
+
+class StartEvalBackfillRequestRuleDataset1(TypedDict):
+    new_dataset_name: str
+
+
+class StartEvalBackfillRequestRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class StartEvalBackfillRequestRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+StartEvalBackfillRequestRuleConditionWhen2Value: TypeAlias = str
+
+
+class StartEvalBackfillRequestRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[StartEvalBackfillRequestRuleConditionWhen2Value]
+
+
+class StartEvalBackfillRequestRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class StartEvalBackfillRequestRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        StartEvalBackfillRequestRuleConditionWhen
+        | StartEvalBackfillRequestRuleConditionWhen1
+        | StartEvalBackfillRequestRuleConditionWhen2
+        | StartEvalBackfillRequestRuleConditionWhen3
+    )
+
+
+class StartEvalBackfillRequestRule(TypedDict):
+    dataset: StartEvalBackfillRequestRuleDataset | StartEvalBackfillRequestRuleDataset1
+    conditions: list[StartEvalBackfillRequestRuleCondition]
+
+
+class StartEvalBackfillRequest(TypedDict):
+    judge_ids: list[StartEvalBackfillRequestJudgeId]
+    window_start: str
+    window_end: str
+    trace_filter: NotRequired[StartEvalBackfillRequestTraceFilter]
+    environments: NotRequired[list[str]]
+    apply_judge_scope: NotRequired[bool]
+    max_targets: int
+    rescore: NotRequired[bool]
+    rules: NotRequired[list[StartEvalBackfillRequestRule]]
+
+
+class StartEvalBackfillResponseRunJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class StartEvalBackfillResponseRunTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class StartEvalBackfillResponseRunCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+StartEvalBackfillResponseRunRuleConditionWhen2Value: TypeAlias = str
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[StartEvalBackfillResponseRunRuleConditionWhen2Value]
+
+
+class StartEvalBackfillResponseRunRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class StartEvalBackfillResponseRunRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        StartEvalBackfillResponseRunRuleConditionWhen
+        | StartEvalBackfillResponseRunRuleConditionWhen1
+        | StartEvalBackfillResponseRunRuleConditionWhen2
+        | StartEvalBackfillResponseRunRuleConditionWhen3
+    )
+
+
+class StartEvalBackfillResponseRunRule(TypedDict):
+    dataset_id: str
+    conditions: list[StartEvalBackfillResponseRunRuleCondition]
+
+
+class StartEvalBackfillResponseRunRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class StartEvalBackfillResponseRun(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[StartEvalBackfillResponseRunJudge]
+    window_start: str
+    window_end: str
+    trace_filter: StartEvalBackfillResponseRunTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: StartEvalBackfillResponseRunCounts
+    rules: list[StartEvalBackfillResponseRunRule]
+    rule_results: list[StartEvalBackfillResponseRunRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+class StartEvalBackfillResponsePreviewJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    estimated_judgment_units: float | None
+
+
+class StartEvalBackfillResponsePreview(TypedDict):
+    target_kind: Literal["trace", "session", "conversation"]
+    target_count: float
+    more_in_window: bool
+    judges: list[StartEvalBackfillResponsePreviewJudge]
+    estimated_judgment_units: float | None
+
+
+class StartEvalBackfillResponse(TypedDict):
+    run: StartEvalBackfillResponseRun
+    preview: StartEvalBackfillResponsePreview
+
+
+class GetEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class GetEvalBackfillResponseTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class GetEvalBackfillResponseCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class GetEvalBackfillResponseRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class GetEvalBackfillResponseRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+GetEvalBackfillResponseRuleConditionWhen2Value: TypeAlias = str
+
+
+class GetEvalBackfillResponseRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[GetEvalBackfillResponseRuleConditionWhen2Value]
+
+
+class GetEvalBackfillResponseRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class GetEvalBackfillResponseRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        GetEvalBackfillResponseRuleConditionWhen
+        | GetEvalBackfillResponseRuleConditionWhen1
+        | GetEvalBackfillResponseRuleConditionWhen2
+        | GetEvalBackfillResponseRuleConditionWhen3
+    )
+
+
+class GetEvalBackfillResponseRule(TypedDict):
+    dataset_id: str
+    conditions: list[GetEvalBackfillResponseRuleCondition]
+
+
+class GetEvalBackfillResponseRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class GetEvalBackfillResponse(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[GetEvalBackfillResponseJudge]
+    window_start: str
+    window_end: str
+    trace_filter: GetEvalBackfillResponseTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: GetEvalBackfillResponseCounts
+    rules: list[GetEvalBackfillResponseRule]
+    rule_results: list[GetEvalBackfillResponseRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+class CancelEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    major_version: float
+    minor_version: float
+
+
+class CancelEvalBackfillResponseTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class CancelEvalBackfillResponseCounts(TypedDict):
+    selected: float
+    already_scored: float
+    enqueued: float
+    scored: float
+    failed: float
+
+
+class CancelEvalBackfillResponseRuleConditionWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class CancelEvalBackfillResponseRuleConditionWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+CancelEvalBackfillResponseRuleConditionWhen2Value: TypeAlias = str
+
+
+class CancelEvalBackfillResponseRuleConditionWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[CancelEvalBackfillResponseRuleConditionWhen2Value]
+
+
+class CancelEvalBackfillResponseRuleConditionWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class CancelEvalBackfillResponseRuleCondition(TypedDict):
+    judge_id: str
+    when: (
+        CancelEvalBackfillResponseRuleConditionWhen
+        | CancelEvalBackfillResponseRuleConditionWhen1
+        | CancelEvalBackfillResponseRuleConditionWhen2
+        | CancelEvalBackfillResponseRuleConditionWhen3
+    )
+
+
+class CancelEvalBackfillResponseRule(TypedDict):
+    dataset_id: str
+    conditions: list[CancelEvalBackfillResponseRuleCondition]
+
+
+class CancelEvalBackfillResponseRuleResult(TypedDict):
+    dataset_id: str
+    matched: float
+    added: float
+
+
+class CancelEvalBackfillResponse(TypedDict):
+    id: str
+    status: Literal[
+        "queued", "labelling", "curating", "completed", "failed", "cancelled"
+    ]
+    target_kind: Literal["trace", "session", "conversation"]
+    judges: list[CancelEvalBackfillResponseJudge]
+    window_start: str
+    window_end: str
+    trace_filter: CancelEvalBackfillResponseTraceFilter | None
+    environments: list[str]
+    apply_judge_scope: bool
+    max_targets: float
+    counts: CancelEvalBackfillResponseCounts
+    rules: list[CancelEvalBackfillResponseRule]
+    rule_results: list[CancelEvalBackfillResponseRuleResult] | None
+    error: str | None
+    created_at: str
+    completed_at: str | None
+
+
+PreviewEvalBackfillRequestJudgeId: TypeAlias = str
+
+
+class PreviewEvalBackfillRequestTraceFilter(TypedDict):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class PreviewEvalBackfillRequest(TypedDict):
+    judge_ids: list[PreviewEvalBackfillRequestJudgeId]
+    window_start: str
+    window_end: str
+    trace_filter: NotRequired[PreviewEvalBackfillRequestTraceFilter]
+    environments: NotRequired[list[str]]
+    apply_judge_scope: NotRequired[bool]
+    max_targets: int
+
+
+class PreviewEvalBackfillResponseJudge(TypedDict):
+    judge_id: str
+    judge_name: str
+    estimated_judgment_units: float | None
+
+
+class PreviewEvalBackfillResponse(TypedDict):
+    target_kind: Literal["trace", "session", "conversation"]
+    target_count: float
+    more_in_window: bool
+    judges: list[PreviewEvalBackfillResponseJudge]
+    estimated_judgment_units: float | None
+
+
 class ListIssuesResponseIssue(TypedDict):
     id: str
     organization_id: str
@@ -2047,10 +2423,16 @@ class SubmitExternalJudgeResultSubmitExternalJudgeResultTarget1(TypedDict):
     session_id: str
 
 
+class SubmitExternalJudgeResultSubmitExternalJudgeResultTarget2(TypedDict):
+    type: Literal["conversation"]
+    conversation_id: str
+
+
 class SubmitExternalJudgeResultSubmitExternalJudgeResult(TypedDict):
     target: (
         SubmitExternalJudgeResultSubmitExternalJudgeResultTarget
         | SubmitExternalJudgeResultSubmitExternalJudgeResultTarget1
+        | SubmitExternalJudgeResultSubmitExternalJudgeResultTarget2
     )
     value: bool | float | str
     reason: NotRequired[str]
@@ -2067,10 +2449,16 @@ class SubmitExternalJudgeResultSubmitExternalJudgeResult1Target1(TypedDict):
     session_id: str
 
 
+class SubmitExternalJudgeResultSubmitExternalJudgeResult1Target2(TypedDict):
+    type: Literal["conversation"]
+    conversation_id: str
+
+
 class SubmitExternalJudgeResultSubmitExternalJudgeResult1(TypedDict):
     target: (
         SubmitExternalJudgeResultSubmitExternalJudgeResult1Target
         | SubmitExternalJudgeResultSubmitExternalJudgeResult1Target1
+        | SubmitExternalJudgeResultSubmitExternalJudgeResult1Target2
     )
     value: bool | float | str
     reason: NotRequired[str]
@@ -2602,6 +2990,171 @@ class CreateJudgeRequestJudge1InitialVersion(TypedDict):
     ]
 
 
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen(TypedDict):
+    kind: Literal["any"]
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen1(TypedDict):
+    kind: Literal["binary"]
+    value: bool
+
+
+CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen2Value: TypeAlias = (
+    str
+)
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen2(TypedDict):
+    kind: Literal["categorical"]
+    values: list[
+        CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen2Value
+    ]
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen3(TypedDict):
+    kind: Literal["numeric"]
+    operator: Literal["lt", "lte", "eq", "gte", "gt"]
+    value: float
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupFrequency(
+    TypedDict
+):
+    count: int
+    window_seconds: int
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActionsConfig(
+    TypedDict
+):
+    url: str
+    secret: str
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions(TypedDict):
+    id: str
+    enabled: bool
+    type: Literal["webhook"]
+    config: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActionsConfig
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions1Config(
+    TypedDict
+):
+    email_address: str
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions1(TypedDict):
+    id: str
+    enabled: bool
+    type: Literal["email"]
+    config: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions1Config
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions2Config(
+    TypedDict
+):
+    team_id: NotRequired[str]
+    channel_id: NotRequired[str]
+    message: NotRequired[str]
+    custom_attribute_keys: NotRequired[list[str]]
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions2(TypedDict):
+    id: str
+    enabled: bool
+    type: Literal["slack"]
+    config: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions2Config
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions3Config(
+    TypedDict
+):
+    dataset_id: str
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions3(TypedDict):
+    id: str
+    enabled: bool
+    type: Literal["dataset"]
+    config: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions3Config
+
+
+CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4ConfigJudgeId: TypeAlias = str
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4Config(
+    TypedDict
+):
+    judge_ids: list[
+        CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4ConfigJudgeId
+    ]
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4(TypedDict):
+    id: str
+    enabled: bool
+    type: Literal["run_behavior"]
+    config: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4Config
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroup(TypedDict):
+    id: str
+    name: str
+    enabled: bool
+    environment_names: list[str]
+    when: (
+        CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen1
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen2
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupWhen3
+    )
+    frequency: CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupFrequency
+    cooldown_seconds: int
+    actions: list[
+        CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions1
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions2
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions3
+        | CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroupActions4
+    ]
+
+
+class CreateJudgeRequestJudge1InitialVersion1ActionConfig(TypedDict):
+    action_groups: list[CreateJudgeRequestJudge1InitialVersion1ActionConfigActionGroup]
+
+
+class CreateJudgeRequestJudge1InitialVersion1AdvancedSettingsOnlineSpanTriggers(
+    TypedDict
+):
+    kind: Literal["and", "or"]
+    conditions: list[Any]
+
+
+class CreateJudgeRequestJudge1InitialVersion1AdvancedSettings(TypedDict):
+    online_environment_names: list[str] | None
+    online_evaluation_mode: Literal["continuous", "on_demand"]
+    online_sampling_rate: float
+    online_span_triggers: (
+        CreateJudgeRequestJudge1InitialVersion1AdvancedSettingsOnlineSpanTriggers
+    )
+    online_session_scoring: bool
+    session_evaluation_count_enabled: NotRequired[bool | None]
+    session_evaluation_idle_enabled: NotRequired[bool | None]
+    session_evaluation_min_candidate_traces: NotRequired[float | None]
+    session_evaluation_max_wait_minutes: NotRequired[float | None]
+
+
+class CreateJudgeRequestJudge1InitialVersion1(TypedDict):
+    actionConfig: NotRequired[
+        CreateJudgeRequestJudge1InitialVersion1ActionConfig | None
+    ]
+    scoreType: Literal["binary", "numeric"]
+    advancedSettings: NotRequired[
+        CreateJudgeRequestJudge1InitialVersion1AdvancedSettings
+    ]
+
+
 class CreateJudgeRequestJudge1Config(TypedDict):
     bundleBase64: str
     entrypointPath: str
@@ -2612,13 +3165,21 @@ class CreateJudgeRequestJudge1Config(TypedDict):
     description: NotRequired[str | None]
 
 
+class CreateJudgeRequestJudge1Config1(TypedDict):
+    functionSource: str
+    description: NotRequired[str | None]
+
+
 class CreateJudgeRequestJudge1(TypedDict):
     name: str
     judgeDescription: NotRequired[str | None]
     executionMode: NotRequired[Literal["internal"]]
     judgeType: Literal["custom"]
-    initialVersion: CreateJudgeRequestJudge1InitialVersion
-    config: CreateJudgeRequestJudge1Config
+    initialVersion: (
+        CreateJudgeRequestJudge1InitialVersion | CreateJudgeRequestJudge1InitialVersion1
+    )
+    config: CreateJudgeRequestJudge1Config | CreateJudgeRequestJudge1Config1
+    conversation: NotRequired[bool]
 
 
 class CreateJudgeRequestJudge2InitialVersionActionConfigActionGroupWhen(TypedDict):
@@ -3527,13 +4088,18 @@ class UpdateJudgeRequestUpdateNewVersion3Config(TypedDict):
     description: NotRequired[str | None]
 
 
-class UpdateJudgeRequestUpdateNewVersion3Config1SourceVersion(TypedDict):
+class UpdateJudgeRequestUpdateNewVersion3Config1(TypedDict):
+    functionSource: str
+    description: NotRequired[str | None]
+
+
+class UpdateJudgeRequestUpdateNewVersion3Config2SourceVersion(TypedDict):
     major: int
     minor: int
 
 
-class UpdateJudgeRequestUpdateNewVersion3Config1(TypedDict):
-    sourceVersion: UpdateJudgeRequestUpdateNewVersion3Config1SourceVersion
+class UpdateJudgeRequestUpdateNewVersion3Config2(TypedDict):
+    sourceVersion: UpdateJudgeRequestUpdateNewVersion3Config2SourceVersion
 
 
 class UpdateJudgeRequestUpdateNewVersion3(TypedDict):
@@ -3545,6 +4111,7 @@ class UpdateJudgeRequestUpdateNewVersion3(TypedDict):
     config: (
         UpdateJudgeRequestUpdateNewVersion3Config
         | UpdateJudgeRequestUpdateNewVersion3Config1
+        | UpdateJudgeRequestUpdateNewVersion3Config2
     )
     scoreType: Literal["binary"]
 
@@ -3711,13 +4278,18 @@ class UpdateJudgeRequestUpdateNewVersion4Config(TypedDict):
     description: NotRequired[str | None]
 
 
-class UpdateJudgeRequestUpdateNewVersion4Config1SourceVersion(TypedDict):
+class UpdateJudgeRequestUpdateNewVersion4Config1(TypedDict):
+    functionSource: str
+    description: NotRequired[str | None]
+
+
+class UpdateJudgeRequestUpdateNewVersion4Config2SourceVersion(TypedDict):
     major: int
     minor: int
 
 
-class UpdateJudgeRequestUpdateNewVersion4Config1(TypedDict):
-    sourceVersion: UpdateJudgeRequestUpdateNewVersion4Config1SourceVersion
+class UpdateJudgeRequestUpdateNewVersion4Config2(TypedDict):
+    sourceVersion: UpdateJudgeRequestUpdateNewVersion4Config2SourceVersion
 
 
 class UpdateJudgeRequestUpdateNewVersion4(TypedDict):
@@ -3729,6 +4301,7 @@ class UpdateJudgeRequestUpdateNewVersion4(TypedDict):
     config: (
         UpdateJudgeRequestUpdateNewVersion4Config
         | UpdateJudgeRequestUpdateNewVersion4Config1
+        | UpdateJudgeRequestUpdateNewVersion4Config2
     )
     scoreType: Literal["numeric"]
 
@@ -3895,13 +4468,18 @@ class UpdateJudgeRequestUpdateNewVersion5Config(TypedDict):
     description: NotRequired[str | None]
 
 
-class UpdateJudgeRequestUpdateNewVersion5Config1SourceVersion(TypedDict):
+class UpdateJudgeRequestUpdateNewVersion5Config1(TypedDict):
+    functionSource: str
+    description: NotRequired[str | None]
+
+
+class UpdateJudgeRequestUpdateNewVersion5Config2SourceVersion(TypedDict):
     major: int
     minor: int
 
 
-class UpdateJudgeRequestUpdateNewVersion5Config1(TypedDict):
-    sourceVersion: UpdateJudgeRequestUpdateNewVersion5Config1SourceVersion
+class UpdateJudgeRequestUpdateNewVersion5Config2(TypedDict):
+    sourceVersion: UpdateJudgeRequestUpdateNewVersion5Config2SourceVersion
 
 
 class UpdateJudgeRequestUpdateNewVersion5Outputs(TypedDict):
@@ -3923,6 +4501,7 @@ class UpdateJudgeRequestUpdateNewVersion5(TypedDict):
     config: (
         UpdateJudgeRequestUpdateNewVersion5Config
         | UpdateJudgeRequestUpdateNewVersion5Config1
+        | UpdateJudgeRequestUpdateNewVersion5Config2
     )
     scoreType: Literal["categorical"]
     outputs: list[
@@ -4330,6 +4909,7 @@ class UpdateJudgeRequestUpdateNewVersionFromSourceConfig(TypedDict):
     className: NotRequired[str]
     scorerType: NotRequired[Literal["example", "trace"]]
     sdkVersion: NotRequired[int]
+    functionSource: NotRequired[str]
     expression: NotRequired[Any]
 
 
@@ -4535,6 +5115,7 @@ class GetJudgeResponseOptimisticEvalEligibility(TypedDict):
             "unsupported_output_type",
             "missing_categorical_outputs",
             "session_scope",
+            "uses_connections",
         ]
     ]
 
@@ -4857,6 +5438,7 @@ class GetJudgeResponseJudge1Definition(TypedDict):
     requirements_path: str | None
     scorer_type: Literal["example", "trace"] | None
     sdk_version: float
+    function_source: str | None
     code_url: NotRequired[str]
 
 

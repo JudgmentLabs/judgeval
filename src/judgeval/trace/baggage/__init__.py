@@ -5,19 +5,26 @@ from types import MappingProxyType
 from typing import Dict, Mapping, Optional
 
 from opentelemetry.context import Context, create_key, get_value, set_value
-from opentelemetry.util.re import (
-    _BAGGAGE_PROPERTY_FORMAT,
-    _KEY_FORMAT,
-    _VALUE_FORMAT,
-)
 
 from judgeval.trace.baggage.propagator import JudgmentBaggagePropagator
 
 _BAGGAGE_KEY = create_key("baggage")
 
+# The W3C Baggage header format (https://www.w3.org/TR/baggage/#definition).
+# Kept here because OpenTelemetry's copies are private and 1.46 removed some.
+_OWS = r"[ \t]*"
+# Printable US-ASCII except SP and "(),/:;<=>?@[\]{}
+_KEY_FORMAT = r"[\x21\x23-\x27\x2a\x2b\x2d\x2e\x30-\x39\x41-\x5a\x5e-\x7a\x7c\x7e]+"
+# Printable US-ASCII except SP, DEL and ",;\
+_VALUE_FORMAT = r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*"
+# A property is key=value or a bare key, with optional whitespace around each.
+_PROPERTY_FORMAT = (
+    rf"{_OWS}{_KEY_FORMAT}{_OWS}={_OWS}{_VALUE_FORMAT}{_OWS}|{_OWS}{_KEY_FORMAT}{_OWS}"
+)
+
 _KEY_PATTERN = compile(_KEY_FORMAT)
 _VALUE_PATTERN = compile(_VALUE_FORMAT)
-_PROPERTY_PATTERN = compile(_BAGGAGE_PROPERTY_FORMAT)
+_PROPERTY_PATTERN = compile(_PROPERTY_FORMAT)
 
 
 def _resolve_context(context: Optional[Context]) -> Context:

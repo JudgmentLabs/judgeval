@@ -15,6 +15,7 @@ from judgeval.internal.api.models import (
     AddTestCasesResponse,
     AddTraceTagsRequest,
     AddTraceTagsResponse,
+    CancelEvalBackfillResponse,
     CancelTestRunResponse,
     CreateIssueRequest,
     CreateIssueResponse,
@@ -45,6 +46,7 @@ from judgeval.internal.api.models import (
     EvaluateTracesRequest,
     EvaluateTracesResponse,
     GetConversationDisplayRulesResponse,
+    GetEvalBackfillResponse,
     GetIssueResponse,
     GetJudgeLabelResponse,
     GetJudgeRequest,
@@ -68,6 +70,8 @@ from judgeval.internal.api.models import (
     ListTraceHealthFailuresResponse,
     OfflineDatasetPageResponse,
     PreparedTestRunResponse,
+    PreviewEvalBackfillRequest,
+    PreviewEvalBackfillResponse,
     PublicSqlRequest,
     PublicSqlResponse,
     PublicSqlSchemaResponse,
@@ -89,6 +93,8 @@ from judgeval.internal.api.models import (
     SetJudgeJevOptimizationEnabledResponse,
     SetJudgePreprocessingScriptRequest,
     SetJudgePreprocessingScriptResponse,
+    StartEvalBackfillRequest,
+    StartEvalBackfillResponse,
     StartTestRunRequest,
     StartTestRunResponse,
     TestCaseInput,
@@ -601,6 +607,86 @@ class JudgmentApiClient(JudgmentSyncClient):
                     "cursor_example_id": cursor_example_id,
                 }
             ),
+        )
+
+    def start_eval_backfill(
+        self, project_id: str, payload: StartEvalBackfillRequest
+    ) -> StartEvalBackfillResponse:
+        """Start an eval backfill (`POST /v1/projects/{projectId}/eval-backfills`).
+
+        Examples:
+            ```python
+            client.api.start_eval_backfill(project_id, {"judge_ids": ..., "window_start": ..., "window_end": ..., "max_targets": ...})
+            ```
+        """
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills",
+                self.base_url,
+            ),
+            payload,
+            None,
+        )
+
+    def get_eval_backfill(
+        self, project_id: str, run_id: str
+    ) -> GetEvalBackfillResponse:
+        """Get an eval backfill (`GET /v1/projects/{projectId}/eval-backfills/{runId}`).
+
+        Examples:
+            ```python
+            client.api.get_eval_backfill(project_id, run_id)
+            ```
+        """
+        return self._request(
+            "GET",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/{encode_path_segment(run_id)}",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def cancel_eval_backfill(
+        self, project_id: str, run_id: str
+    ) -> CancelEvalBackfillResponse:
+        """Cancel an eval backfill (`POST /v1/projects/{projectId}/eval-backfills/{runId}/cancel`).
+
+        Examples:
+            ```python
+            client.api.cancel_eval_backfill(project_id, run_id)
+            ```
+        """
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/{encode_path_segment(run_id)}/cancel",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def preview_eval_backfill(
+        self, project_id: str, payload: PreviewEvalBackfillRequest
+    ) -> PreviewEvalBackfillResponse:
+        """Preview an eval backfill (`POST /v1/projects/{projectId}/eval-backfills/preview`).
+
+        Examples:
+            ```python
+            client.api.preview_eval_backfill(project_id, {"judge_ids": ..., "window_start": ..., "window_end": ..., "max_targets": ...})
+            ```
+        """
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/eval-backfills/preview",
+                self.base_url,
+            ),
+            payload,
+            None,
         )
 
     def list_issues(
@@ -1740,6 +1826,8 @@ class JudgmentApiClient(JudgmentSyncClient):
     ) -> EvaluateTracesResponse:
         """Evaluate stored traces (`POST /v1/projects/{projectId}/traces/evaluate`).
 
+        Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations.
+
         Examples:
             ```python
             client.api.evaluate_traces(project_id, {"trace_ids": ...})
@@ -1759,6 +1847,8 @@ class JudgmentApiClient(JudgmentSyncClient):
         self, project_id: str, payload: EvaluateAllTracesRequest
     ) -> EvaluateAllTracesResponse:
         """Evaluate recent traces (`POST /v1/projects/{projectId}/traces/evaluate-all`).
+
+        Deprecated: use the eval backfill endpoints (`POST /v1/projects/{projectId}/eval-backfills/preview` and `POST /v1/projects/{projectId}/eval-backfills`) to score a time window, including sessions and conversations.
 
         Examples:
             ```python

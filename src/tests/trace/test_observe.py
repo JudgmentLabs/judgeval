@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from judgeval.judgment_attribute_keys import AttributeKeys
-from judgeval.trace.base_tracer import BaseTracer
+from judgeval.trace.base_tracer import LINKED_TRACE_DEPRECATION, BaseTracer
 
 
 class TestObserveSync:
@@ -146,6 +146,30 @@ class TestObserveSync:
         )
         assert marker_span.attributes[AttributeKeys.JUDGMENT_SPAN_KIND] == "tool"
         assert linked_root_span.attributes[AttributeKeys.JUDGMENT_SPAN_KIND] == "tool"
+
+    def test_fork_emits_deprecation_warning(self, tracer):
+        with pytest.warns(DeprecationWarning, match="deprecated") as caught:
+
+            @BaseTracer.observe(fork=True)
+            def child():
+                return "ok"
+
+        assert [str(w.message) for w in caught] == [LINKED_TRACE_DEPRECATION]
+        assert caught[0].filename == __file__
+
+    def test_observe_without_fork_does_not_warn(self, tracer):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+
+            @BaseTracer.observe
+            def plain():
+                return "ok"
+
+            @BaseTracer.observe(span_type="tool")
+            def tool():
+                return "ok"
 
     def test_fork_without_parent_span_falls_back_to_normal_observe(
         self, tracer, collecting_exporter

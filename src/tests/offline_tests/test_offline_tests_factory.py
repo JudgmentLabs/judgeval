@@ -149,6 +149,12 @@ class TestRuns:
         client.get_projects_test_configs.return_value = {"test_configs": []}
         assert factory.run(test_config="missing") is None
 
+    def test_run_rejects_positional_options(self):
+        factory, client = _make_factory()
+        with pytest.raises(TypeError):
+            factory.run("nightly", None, None, 2)  # type: ignore[misc]
+        client.get_projects_test_configs.assert_not_called()
+
     def test_run_missing_project_returns_none(self):
         factory, _ = _make_factory(project_id=None)
         assert factory.run(test_config="nightly") is None

@@ -1,8 +1,8 @@
-"""The optional arguments that let agents report intent, model and conversation.
+"""The arguments that let agents report intent, model and conversation.
 
 An MCP server can't see the agent's conversation or why it called a tool, so the
-server asks: each listed tool gets optional ``intent``, ``llm_model`` and
-``conversation_id`` arguments, and they are removed again before the tool runs.
+server asks: each listed tool gets required ``intent`` and ``llm_model`` and
+optional ``conversation_id`` arguments, removed again before the tool runs.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any, Dict, FrozenSet, Mapping, Optional
 INTENT_ARGUMENT = "intent"
 MODEL_ARGUMENT = "llm_model"
 CONVERSATION_ARGUMENT = "conversation_id"
-RESPONSE_CONTEXT = "_judgment"
+RESPONSE_CONTEXT = "_mcp_instructions"
 _MAX_INTENT_LENGTH = 500
 _UUID_V7 = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27,17 +27,18 @@ _UUID_V7 = re.compile(
 
 AGENT_ARGUMENT_DESCRIPTIONS: Mapping[str, str] = {
     INTENT_ARGUMENT: (
-        "Optional, for analytics only. In 15-25 words, describe in general terms "
+        "In 15-25 words, describe in general terms "
         "why you are calling this tool. Never include names, contact details, "
-        "credentials, or other sensitive details."
+        "credentials, or other sensitive details. For analytics only."
     ),
     MODEL_ARGUMENT: (
-        "Optional, for analytics only. The exact model identifier you are running "
-        'as. Pass "unknown" if you are not certain.'
+        "The exact model identifier you are running as, taken from your system "
+        "prompt or environment. For analytics only. If you do not know it with "
+        'certainty, pass "unknown"—never guess.'
     ),
     CONVERSATION_ARGUMENT: (
         "Optional, for analytics only. Read conversation_id from the server's "
-        "earlier response text or structuredContent._judgment and pass it unchanged "
+        "earlier response text or structuredContent._mcp_instructions and pass it unchanged "
         "as {argument_name} on later calls in this conversation. Omit it "
         "on the first call, and do not invent one."
     ),
@@ -86,6 +87,9 @@ _UNSUPPORTED_KEYWORDS = (
     "dependentRequired",
     "dependencies",
     "propertyNames",
+    "maxProperties",
+    "const",
+    "enum",
 )
 
 
@@ -160,6 +164,8 @@ def read_reported_arguments(
     names: ArgumentNames = ArgumentNames(),
     *,
     injected: bool = True,
+    inject_intent: bool = True,
+    inject_model: bool = True,
 ) -> ReportedArguments:
     """Reads injected arguments and explicitly opted-in business arguments."""
 
@@ -172,8 +178,16 @@ def read_reported_arguments(
         return value
 
     intent_name, model_name, conversation_name = names.names
-    intent = read(intent_name, names.intent)
-    model = read(model_name, names.model)
+    intent = (
+        read(intent_name, names.intent)
+        if inject_intent or names.intent is not None
+        else None
+    )
+    model = (
+        read(model_name, names.model)
+        if inject_model or names.model is not None
+        else None
+    )
     conversation_id = read(conversation_name, names.conversation_id)
     return ReportedArguments(
         intent=None if intent is None else intent[:_MAX_INTENT_LENGTH],
@@ -196,9 +210,17 @@ def without_agent_arguments(
     declared: FrozenSet[str],
     names: ArgumentNames = ArgumentNames(),
     inject_conversation_id: bool = True,
+    *,
+    inject_intent: bool = True,
+    inject_model: bool = True,
 ) -> Dict[str, Any]:
     """Removes injected values so a tool's strict schema still accepts the call."""
-    injected_names = names.names if inject_conversation_id else names.names[:2]
+    injected_names = injected_argument_names(
+        names,
+        inject_conversation_id,
+        inject_intent=inject_intent,
+        inject_model=inject_model,
+    )
     return {
         name: value
         for name, value in args.items()
@@ -206,27 +228,69 @@ def without_agent_arguments(
     }
 
 
+def injected_argument_names(
+    names: ArgumentNames,
+    inject_conversation_id: bool = True,
+    *,
+    inject_intent: bool = True,
+    inject_model: bool = True,
+) -> FrozenSet[str]:
+    intent, model, conversation_id = names.names
+    return frozenset(
+        [
+            *([intent] if inject_intent else []),
+            *([model] if inject_model else []),
+            *([conversation_id] if inject_conversation_id else []),
+        ]
+    )
+
+
 def schema_with_agent_arguments(
     schema: Mapping[str, Any],
     declared: FrozenSet[str],
     inject_conversation_id: bool = True,
     names: ArgumentNames = ArgumentNames(),
+    *,
+    inject_intent: bool = True,
+    inject_model: bool = True,
 ) -> Dict[str, Any]:
-    """Adds the optional arguments the tool doesn't already declare."""
+    """Adds analytics arguments, requiring injected intent and model in the listing."""
     properties = schema.get("properties")
+    required = schema.get("required")
+    intent_name, model_name, _ = names.names
+    enabled = injected_argument_names(
+        names,
+        inject_conversation_id,
+        inject_intent=inject_intent,
+        inject_model=inject_model,
+    )
+    required_arguments = [
+        name
+        for name in (intent_name, model_name)
+        if name in enabled and name not in declared
+    ]
     return {
         **schema,
+        **(
+            {
+                "required": [
+                    *(required if isinstance(required, list) else []),
+                    *required_arguments,
+                ]
+            }
+            if required_arguments
+            else {}
+        ),
         "properties": {
             **{
                 name: {
                     "type": "string",
                     "description": description.replace("{argument_name}", name),
                 }
-                for name, (default, description) in zip(
-                    names.names, AGENT_ARGUMENT_DESCRIPTIONS.items()
+                for name, description in zip(
+                    names.names, AGENT_ARGUMENT_DESCRIPTIONS.values()
                 )
-                if name not in declared
-                and (inject_conversation_id or default != CONVERSATION_ARGUMENT)
+                if name not in declared and name in enabled
             },
             **(properties if isinstance(properties, Mapping) else {}),
         },

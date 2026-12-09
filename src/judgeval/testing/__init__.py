@@ -8,8 +8,31 @@ publish a version, then start runs against it.
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import functools
+import inspect
 import re
-from typing import Any, Dict, List, Literal, Optional, TypedDict, cast
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    TypedDict,
+    TypeVar,
+    cast,
+    overload,
+)
+
+from typing_extensions import NotRequired
 
 from judgeval.exceptions import (
     JudgmentAPIError,
@@ -22,17 +45,39 @@ from judgeval.utils.url import url_for
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 
+class EnvironmentDefinition(TypedDict, total=False):
+    """What a test environment holds: data only, never code."""
+
+    #: Canned results by tool name: a list of ``{"match": {...}, "return": ...}``
+    #: rules, where the first rule that matches a call answers it.
+    tools: Dict[str, List[Dict[str, Any]]]
+    #: Starting data, in whatever shape your test runner applies before a case.
+    seed: Dict[str, Any]
+
+
+class StartedEnvironment(TypedDict):
+    description: Optional[str]
+    definition: EnvironmentDefinition
+
+
 class StartedCase(TypedDict):
     case_id: str
     input: Any
     #: Headers that tag a deployed agent's trace with this run and case.
     headers: Dict[str, str]
+    #: The test environment the case names in ``metadata.environment``, as
+    #: ``name@version`` and a key of the run's ``environments``; ``None`` when
+    #: it names none. Present only when test environments are enabled.
+    environment: NotRequired[Optional[str]]
 
 
 class StartedRun(TypedDict):
     run_id: str
     test_suite_version: int
     cases: List[StartedCase]
+    #: The test environments the run's cases name, by ``name@version``.
+    #: Present only when test environments are enabled.
+    environments: NotRequired[Dict[str, StartedEnvironment]]
 
 
 class RunSummary(TypedDict):
@@ -57,10 +102,13 @@ class CheckResult(TypedDict):
     judge_minor_version: int
     op: str
     expected: Any
+    rationale: Optional[str]
     judge_output: Any
     passed: bool
     reason: Optional[str]
     error_message: Optional[str]
+    #: The judge's name, or ``None`` if the judge was deleted.
+    judge_name: NotRequired[Optional[str]]
 
 
 class CaseResult(TypedDict):
@@ -75,6 +123,25 @@ class RunResults(TypedDict):
     results: List[CaseResult]
 
 
+class FinishedRun(TypedDict):
+    """A run whose cases have all been played and scored."""
+
+    run_id: str
+    summary: RunSummary
+    results: List[CaseResult]
+
+
+#: Runs your agent on one case. Receives the case and the definition of
+#: the test environment it names, or ``None`` when it names none. May be async.
+RunCase = Callable[[StartedCase, Optional[EnvironmentDefinition]], Any]
+
+#: What ``TestRunsFactory.run`` reports progress on: cases played, then cases scored.
+RunStage = Literal["ran", "scored"]
+
+#: Seconds between checks on whether a run's cases are scored.
+_POLL_SECONDS = 5
+
+
 def _segment(value: str) -> str:
     # Ids land in the URL path, so "..", "?" or "#" could reach another route.
     if not re.fullmatch(r"[\w-]+", value):
@@ -82,11 +149,184 @@ def _segment(value: str) -> str:
     return value
 
 
+#: What ``canned_tool_result`` returns when no rule answers the call.
+NO_MATCH: Any = object()
+
+
+def canned_tool_result(
+    definition: Mapping[str, Any], tool_name: str, arguments: Mapping[str, Any]
+) -> Any:
+    """Return what a test environment says a tool call returns, or ``NO_MATCH``.
+
+    The first rule for ``tool_name`` whose ``match`` is a subset of
+    ``arguments`` answers the call with its ``return``; a rule with no
+    ``match`` answers every call. Compare the result to ``NO_MATCH`` with
+    ``is``, since a rule may return ``None``. Each call returns a fresh copy,
+    so callers may mutate it.
+
+    ```python
+    result = canned_tool_result(definition, name, arguments)
+    if result is NO_MATCH:
+        result = real_tools[name](**arguments)
+    ```
+    """
+    for rule in definition.get("tools", {}).get(tool_name, []):
+        if rule.get("match", {}).items() <= arguments.items():
+            return copy.deepcopy(rule["return"])
+    return NO_MATCH
+
+
+_ENVIRONMENT: ContextVar[Optional[EnvironmentDefinition]] = ContextVar(
+    "judgment_test_environment", default=None
+)
+
+_Tool = TypeVar("_Tool", bound=Callable[..., Any])
+
+
+def current_environment() -> Optional[EnvironmentDefinition]:
+    """The test environment of the case being run, or ``None``.
+
+    ``None`` outside a test run, and for a case that names no environment.
+    Read its ``seed`` to set up the data the case starts from.
+    """
+    return _ENVIRONMENT.get()
+
+
+@contextmanager
+def use_environment(definition: Optional[EnvironmentDefinition]) -> Iterator[None]:
+    """Run the block in a test environment.
+
+    ``client.test_runs.run`` does this around each case. To play a case
+    yourself, call ``play_case``, which also tags the trace with the case.
+    """
+    token = _ENVIRONMENT.set(definition)
+    try:
+        yield
+    finally:
+        _ENVIRONMENT.reset(token)
+
+
+def play_case(
+    run_id: str,
+    case: StartedCase,
+    definition: Optional[EnvironmentDefinition],
+    run_case: RunCase,
+) -> None:
+    """Run your agent on one case of a started run, in this thread.
+
+    Tags the trace with the run and the case, and runs ``run_case`` in the
+    case's test environment. ``client.test_runs.run`` does this for each
+    case; call it yourself to play a case somewhere that method cannot reach,
+    such as a container that was handed one case.
+    """
+    from judgeval.trace import Tracer
+
+    with Tracer.test_case(run_id, case["case_id"]), use_environment(definition):
+        result = run_case(case, definition)
+        if inspect.iscoroutine(result):
+            asyncio.run(result)
+
+
+@overload
+def mockable(func: _Tool) -> _Tool: ...
+
+
+@overload
+def mockable(
+    *,
+    name: Optional[str] = None,
+    raises: Optional[Callable[[str], BaseException]] = None,
+) -> Callable[[_Tool], _Tool]: ...
+
+
+def mockable(
+    func: Optional[_Tool] = None,
+    *,
+    name: Optional[str] = None,
+    raises: Optional[Callable[[str], BaseException]] = None,
+) -> Any:
+    """Let a test environment answer this tool instead of running it.
+
+    While a test case runs in an environment that has a matching rule for the
+    tool, a call returns the rule's canned result and the function does not
+    run. Every other call runs the function: in production, in a case with no
+    environment, and when no rule matches the arguments. Rules are matched as
+    in ``canned_tool_result``, against the call's arguments by parameter name,
+    defaults included; ``**kwargs`` counts as one parameter. The tool's name
+    is the function's name unless ``name`` is given. Works on sync and async
+    functions, not on generators.
+
+    A tool that fails by raising takes ``raises``: a canned
+    ``{"error": message}`` then raises ``raises(message)`` instead of being
+    returned, so the call fails the way the real tool does.
+
+    ```python
+    @mockable(raises=ToolError)
+    def get_menu(restaurant: str) -> dict:
+        return menu_api.get(restaurant)  # raises ToolError when the API is down
+    ```
+
+    ```python
+    @Tracer.observe(span_type="tool")
+    @mockable
+    def create_ticket(summary: str, priority: str = "normal") -> dict:
+        return ticket_service.create(summary, priority)
+    ```
+
+    Put it under ``Tracer.observe`` so a canned result is traced like a real
+    one. It reaches tool functions called in the agent's own process, not
+    tools served by another process. A call made on a thread you start sees
+    the environment only if the thread runs in a copy of the context
+    (``asyncio.to_thread`` or ``copy_context().run``); on any other thread the
+    real tool runs.
+    """
+
+    def decorate(tool: _Tool) -> _Tool:
+        if inspect.isgeneratorfunction(tool) or inspect.isasyncgenfunction(tool):
+            raise TypeError(f"@mockable does not take a generator: {tool.__name__}")
+        tool_name = name or tool.__name__
+        signature = inspect.signature(tool)
+
+        def canned(args: Any, kwargs: Any) -> Any:
+            definition = _ENVIRONMENT.get()
+            if not definition:
+                return NO_MATCH
+            try:
+                bound = signature.bind(*args, **kwargs)
+            except TypeError:
+                # Not a call the tool accepts: let the tool raise its own error.
+                return NO_MATCH
+            bound.apply_defaults()
+            result = canned_tool_result(definition, tool_name, bound.arguments)
+            if raises and isinstance(result, dict) and result.keys() == {"error"}:
+                raise raises(str(result["error"]))
+            return result
+
+        if inspect.iscoroutinefunction(tool):
+
+            @functools.wraps(tool)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                result = canned(args, kwargs)
+                return await tool(*args, **kwargs) if result is NO_MATCH else result
+
+            return cast(_Tool, async_wrapper)
+
+        @functools.wraps(tool)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            result = canned(args, kwargs)
+            return tool(*args, **kwargs) if result is NO_MATCH else result
+
+        return cast(_Tool, wrapper)
+
+    return decorate(func) if func is not None else decorate
+
+
 class TestSuitesClient:
     """HTTP calls for the test suite routes, named as the generated client names them.
 
     TODO: delete once ``JudgmentSyncClient`` is generated from the committed /v1
     spec (judgeval#805); the factories then call its methods directly.
+    The test environment methods stay until their routes are in that spec.
     """
 
     __slots__ = ("_client",)
@@ -237,6 +477,32 @@ class TestSuitesClient:
             f"{_segment(project_id)}/test-suites/runs/{_segment(run_id)}/score",
         )
 
+    def post_projects_test_environments(
+        self, project_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._call("POST", f"{_segment(project_id)}/test-environments", payload)
+
+    def get_projects_test_environments(self, project_id: str) -> Dict[str, Any]:
+        return self._call("GET", f"{_segment(project_id)}/test-environments")
+
+    def post_projects_test_environments_by_name_versions(
+        self, project_id: str, name: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._call(
+            "POST",
+            f"{_segment(project_id)}/test-environments/{_segment(name)}/versions",
+            payload,
+        )
+
+    def get_projects_test_environments_by_name_versions_by_version(
+        self, project_id: str, name: str, version: int
+    ) -> Dict[str, Any]:
+        return self._call(
+            "GET",
+            f"{_segment(project_id)}/test-environments/{_segment(name)}"
+            f"/versions/{_segment(str(version))}",
+        )
+
 
 class ProjectScopedFactory:
     """Base for the test suite factories: the project they act on and its client."""
@@ -288,6 +554,7 @@ class TestSuitesFactory(ProjectScopedFactory):
                             "judge_minor_version": 0,
                             "op": "eq",
                             "expected": "refund",
+                            "rationale": "Refund requests go to billing.",
                         }
                     },
                     "tags": ["billing"],
@@ -348,7 +615,9 @@ class TestSuitesFactory(ProjectScopedFactory):
         Each case is ``{"input": ..., "expected": {judge_id: check}, "tags": [...],
         "name": ..., "metadata": {...}}``; only ``input`` is required. A check is
         ``{"judge_major_version", "judge_minor_version", "op", "expected"}``,
-        where ``op`` is one of eq, ne, lt, lte, gt, gte, in, not_in.
+        where ``op`` is one of eq, ne, lt, lte, gt, gte, in, not_in, plus an
+        optional ``rationale``: why the check expects this value, shown next to
+        its verdict. Judges never read it.
         """
         return self._api.post_projects_test_suites_by_test_suite_id_cases(
             self._project, test_suite_id, {"cases": cases}
@@ -387,6 +656,87 @@ class TestSuitesFactory(ProjectScopedFactory):
         )
 
 
+class TestEnvironmentsFactory(ProjectScopedFactory):
+    """Create and read test environments. Access via ``client.test_environments``.
+
+    A test environment is the world a test case runs in: canned tool results
+    and starting data, stored as an immutable ``name@version``. A case names
+    one in its ``metadata.environment``; ``client.test_runs.start`` then
+    returns the definition for your test runner to apply.
+
+    Test environments must be enabled for your organization.
+
+    Examples:
+        ```python
+        client.test_environments.create(
+            name="ticket-service-down",
+            definition={
+                "tools": {
+                    "create_ticket": [{"return": {"error": "service unavailable"}}],
+                    "lookup_order": [
+                        {"match": {"order_id": "A1"}, "return": {"status": "shipped"}}
+                    ],
+                },
+                "seed": {"orders": [{"order_id": "A1"}]},
+            },
+        )
+        client.test_suites.add_cases(
+            test_suite_id,
+            [
+                {
+                    "input": {"prompt": "Where is order A1?"},
+                    "metadata": {"environment": "ticket-service-down@1"},
+                }
+            ],
+        )
+        ```
+    """
+
+    __slots__ = ()
+    __test__ = False  # not a pytest test class
+
+    def create(
+        self,
+        name: str,
+        definition: EnvironmentDefinition,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a test environment as its version 1.
+
+        ``name`` takes lowercase letters, digits, ``-`` and ``_``. Do not
+        store credentials in ``definition``.
+        """
+        return self._api.post_projects_test_environments(
+            self._project,
+            _without_none(
+                {"name": name, "description": description, "definition": definition}
+            ),
+        )
+
+    def add_version(
+        self,
+        name: str,
+        definition: EnvironmentDefinition,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Add the next version. Earlier versions never change."""
+        return self._api.post_projects_test_environments_by_name_versions(
+            self._project,
+            name,
+            _without_none({"description": description, "definition": definition}),
+        )
+
+    def list(self) -> Dict[str, Any]:
+        """List the latest version of each environment, without definitions."""
+        return self._api.get_projects_test_environments(self._project)
+
+    def get(self, name: str, version: int) -> Dict[str, Any]:
+        """Get one version of an environment with its ``definition``."""
+        return self._api.get_projects_test_environments_by_name_versions_by_version(
+            self._project, name, version
+        )
+
+
 class TestRunsFactory(ProjectScopedFactory):
     """Run test suites and read results. Access via ``client.test_runs``.
 
@@ -394,6 +744,9 @@ class TestRunsFactory(ProjectScopedFactory):
     normal tracer with the run and case ids on the trace's root span, using
     ``Tracer.test_case`` or by sending ``case["headers"]`` to a deployed agent.
     Each case is scored as soon as its trace arrives.
+
+    ``run`` does all of this for you: it starts a run, plays every case
+    through a function you give it, and waits for the scores.
 
     Examples:
         ```python
@@ -408,6 +761,11 @@ class TestRunsFactory(ProjectScopedFactory):
 
         results = client.test_runs.results(run["run_id"])
         ```
+
+    A case that names a test environment carries it as ``case["environment"]``,
+    a key of ``run["environments"]``. ``run`` plays each case in its
+    environment, so tools marked ``@mockable`` answer from it. If you play the
+    cases yourself, play each one with ``play_case``.
     """
 
     __slots__ = ()
@@ -425,7 +783,9 @@ class TestRunsFactory(ProjectScopedFactory):
         """Start a run of the test suite's latest published version.
 
         Returns ``run_id``, ``test_suite_version`` and ``cases`` (each with
-        ``case_id``, ``input`` and tagging ``headers``).
+        ``case_id``, ``input`` and tagging ``headers``). When test environments
+        are enabled, each case also has its ``environment`` and the run has
+        the ``environments`` its cases name.
 
         With ``stored_traces=True`` each case's stored trace, named by its
         ``metadata.trace_id``, is scored instead of running the agent, so
@@ -446,6 +806,122 @@ class TestRunsFactory(ProjectScopedFactory):
             ),
         )
         return cast(StartedRun, response)
+
+    def run(
+        self,
+        test_suite_id: str,
+        run_case: RunCase,
+        *,
+        case_filter: Optional[Dict[str, Any]] = None,
+        candidate: Optional[str] = None,
+        candidate_meta: Optional[Dict[str, Any]] = None,
+        trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
+        max_concurrency: int = 4,
+        timeout_seconds: float = 900,
+        on_progress: Optional[Callable[[RunStage, int, int], None]] = None,
+    ) -> FinishedRun:
+        """Start a run, play every case through your agent, and wait for the scores.
+
+        ``run_case(case, environment)`` runs your agent on one case; it may be
+        ``async``. It is called inside ``Tracer.test_case``, so the trace it
+        produces is attached to the case. ``environment`` is the case's own
+        copy of the test environment definition it names, or ``None``. Tools
+        marked ``@mockable`` answer from it without any code in ``run_case``;
+        load its ``seed`` yourself.
+
+        Cases run ``max_concurrency`` at a time, each in its own thread, so
+        keep per-case state out of module globals or pass ``1``. Call this
+        outside any active span: each case must be its own trace.
+
+        Every case is played even if ``run_case`` raises on one; a
+        ``RuntimeError`` naming the first such case is raised afterwards.
+        Raises ``TimeoutError`` when cases are still unscored
+        ``timeout_seconds`` after the last one was played, which usually means
+        a case produced no trace.
+
+        A case with no checks has ``passed`` ``None``: it neither passed nor
+        failed.
+
+        ``on_progress(stage, done, total)`` is called as the run moves along:
+        with ``"ran"`` when the run starts and after each case is played, and
+        with ``"scored"`` each time the scores are checked.
+
+        ```python
+        def run_case(case, environment):
+            support_agent(case["input"])
+
+        finished = client.test_runs.run(test_suite_id, run_case, candidate="sonnet")
+        failed = [r for r in finished["results"] if r["passed"] is False]
+        ```
+        """
+        from judgeval.logger import judgeval_logger
+        from judgeval.trace import Tracer
+
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
+        run = self.start(
+            test_suite_id,
+            case_filter=case_filter,
+            candidate=candidate,
+            candidate_meta=candidate_meta,
+            trigger=trigger,
+        )
+        run_id = run["run_id"]
+        environments = run.get("environments", {})
+        total = len(run["cases"])
+        progress = on_progress or (lambda stage, done, total: None)
+        progress("ran", 0, total)
+
+        def run_one(case: StartedCase) -> None:
+            name = case.get("environment")
+            # A copy, so a case that changes its environment cannot reach another.
+            definition = (
+                copy.deepcopy(environments[name]["definition"]) if name else None
+            )
+            play_case(run_id, case, definition, run_case)
+
+        with ThreadPoolExecutor(max_concurrency) as pool:
+            # A worker thread starts with an empty context, where no tracer is
+            # active, so each case runs in a copy of this thread's context.
+            futures = {
+                case["case_id"]: pool.submit(copy_context().run, run_one, case)
+                for case in run["cases"]
+            }
+            for done, _ in enumerate(as_completed(futures.values()), 1):
+                progress("ran", done, total)
+        if not Tracer.force_flush():
+            judgeval_logger.warning(
+                "Not every span was sent to Judgment; some cases may never be scored."
+            )
+        errors = {
+            case_id: error
+            for case_id, future in futures.items()
+            if (error := future.exception())
+        }
+        if errors:
+            case_id, error = next(iter(errors.items()))
+            raise RuntimeError(
+                f"run_case raised on {len(errors)} of {len(futures)} cases in run "
+                f"{run_id}, first on case {case_id}"
+            ) from error
+
+        deadline = time.monotonic() + timeout_seconds
+        while (summary := self.get(run_id))["cases_scored"] < summary["cases_total"]:
+            progress("scored", summary["cases_scored"], summary["cases_total"])
+            if time.monotonic() > deadline:
+                total = summary["cases_total"]
+                raise TimeoutError(
+                    f"Run {run_id} is unfinished after {timeout_seconds:.0f}s: "
+                    f"{summary['cases_with_output']}/{total} traces arrived and "
+                    f"{summary['cases_scored']}/{total} cases are scored"
+                )
+            time.sleep(_POLL_SECONDS)
+        progress("scored", summary["cases_scored"], summary["cases_total"])
+        return {
+            "run_id": run_id,
+            "summary": summary,
+            "results": self.results(run_id)["results"],
+        }
 
     def list(
         self, test_suite_id: str, offset: int = 0, limit: int = 50
@@ -483,14 +959,25 @@ class TestRunsFactory(ProjectScopedFactory):
 
 
 __all__ = (
+    "NO_MATCH",
     "CaseResult",
     "CheckResult",
+    "EnvironmentDefinition",
+    "FinishedRun",
+    "RunCase",
     "RunResults",
     "RunSummary",
     "StartedCase",
+    "StartedEnvironment",
     "StartedRun",
     "ProjectScopedFactory",
+    "TestEnvironmentsFactory",
     "TestRunsFactory",
     "TestSuitesClient",
     "TestSuitesFactory",
+    "canned_tool_result",
+    "current_environment",
+    "mockable",
+    "play_case",
+    "use_environment",
 )
