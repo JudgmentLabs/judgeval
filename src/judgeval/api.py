@@ -16,6 +16,8 @@ from judgeval.internal.api.models import (
     AddTestCasesResponse,
     AddTraceTagsRequest,
     AddTraceTagsResponse,
+    ApplySystemOneJudgeOpportunityRequest,
+    ApplySystemOneJudgeOpportunityResponse,
     CancelTestRunResponse,
     CreateIssueRequest,
     CreateIssueResponse,
@@ -58,11 +60,13 @@ from judgeval.internal.api.models import (
     InsertOfflineDatasetExamplesRequest,
     ListIssuesResponse,
     ListJudgeActionGroupsResponse,
+    ListJudgeRuntimeProfilesResponse,
     ListJudgesResponse,
     ListMappersResponse,
     ListMemoryEntriesResponse,
     ListProjectsResponse,
     ListScheduledTasksResponse,
+    ListSystemOneJudgeOpportunitiesResponse,
     ListTestCasesResponse,
     ListTestRunsResponse,
     ListTestSuitesResponse,
@@ -101,6 +105,7 @@ from judgeval.internal.api.models import (
     TestPreprocessingScriptCandidateResponse,
     TestResultsResponse,
     TestRun,
+    TestRunComparison,
     TestRunItemsResponse,
     TestRunResponse,
     TestRunsResponse,
@@ -691,6 +696,48 @@ class JudgmentApiClient(JudgmentSyncClient):
             _drop_none({"version": version}),
         )
 
+    def list_judge_runtime_profiles(
+        self, project_id: str
+    ) -> ListJudgeRuntimeProfilesResponse:
+        """List judge runtime profiles (`GET /v1/projects/{projectId}/judges/runtime-profiles`)."""
+        return self._request(
+            "GET",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/judges/runtime-profiles",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def list_system_one_judge_opportunities(
+        self, project_id: str
+    ) -> ListSystemOneJudgeOpportunitiesResponse:
+        """List System One Judge opportunities (`GET /v1/projects/{projectId}/judges/system-one-judge-opportunities`)."""
+        return self._request(
+            "GET",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/judges/system-one-judge-opportunities",
+                self.base_url,
+            ),
+            {},
+            None,
+        )
+
+    def apply_system_one_judge_opportunity(
+        self, project_id: str, payload: ApplySystemOneJudgeOpportunityRequest
+    ) -> ApplySystemOneJudgeOpportunityResponse:
+        """Apply System One Judge opportunity (`POST /v1/projects/{projectId}/judges/system-one-judge-opportunities/apply`)."""
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/judges/system-one-judge-opportunities/apply",
+                self.base_url,
+            ),
+            payload,
+            None,
+        )
+
     def list_memory_entries(self, project_id: str) -> ListMemoryEntriesResponse:
         """List memory entries (`GET /v1/projects/{projectId}/memory/entries`)."""
         return self._request(
@@ -1145,6 +1192,20 @@ class JudgmentApiClient(JudgmentSyncClient):
             ),
             {},
             None,
+        )
+
+    def compare_test_suite_run_to_baseline(
+        self, project_id: str, run_id: str, *, baseline_run_id: str | None = None
+    ) -> TestRunComparison:
+        """Compare a test run with a baseline (`GET /v1/projects/{projectId}/test-suites/runs/{runId}/compare`)."""
+        return self._request(
+            "GET",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/test-suites/runs/{encode_path_segment(run_id)}/compare",
+                self.base_url,
+            ),
+            {},
+            _drop_none({"baseline_run_id": baseline_run_id}),
         )
 
     def get_test_suite_run_results(

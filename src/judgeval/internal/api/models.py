@@ -104,6 +104,8 @@ class ConversationToolResult(TypedDict, closed=True):
 class ConversationReasoning(TypedDict, closed=True):
     type: Literal["reasoning"]
     text: str
+    id: NotRequired[str]
+    encrypted_content: NotRequired[str]
 
 
 class ConversationCustomItem(TypedDict, closed=True):
@@ -153,6 +155,26 @@ class ConversationObservation(TypedDict, closed=True):
     error: NotRequired[ConversationError]
     truncated: NotRequired[bool]
     metadata: NotRequired[dict[str, ConversationJson]]
+
+
+class ClaimApiKeyRequest(TypedDict):
+    code: str
+
+
+class ClaimApiKeyResponse(TypedDict):
+    organization_id: str
+    name: str
+    api_key: str
+
+
+class ClaimIngestApiKeyRequest(TypedDict):
+    code: str
+
+
+class ClaimIngestApiKeyResponse(TypedDict):
+    organization_id: str
+    name: str
+    api_key: str
 
 
 class AddProjectRequest(TypedDict):
@@ -442,7 +464,6 @@ class ScorersDatum1Reason(TypedDict):
 
 class ScorersDatum1Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum1(TypedDict):
@@ -467,7 +488,6 @@ class ScorersDatum2Reason(TypedDict):
 
 class ScorersDatum2Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum2(TypedDict):
@@ -490,7 +510,6 @@ class ScorersDatum3Reason(TypedDict):
 
 class ScorersDatum3Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum3(TypedDict):
@@ -569,7 +588,6 @@ class ScorersDatum41Reason(TypedDict):
 
 class ScorersDatum41Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum41(TypedDict):
@@ -594,7 +612,6 @@ class ScorersDatum42Reason(TypedDict):
 
 class ScorersDatum42Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum42(TypedDict):
@@ -617,7 +634,6 @@ class ScorersDatum43Reason(TypedDict):
 
 class ScorersDatum43Metadata(TypedDict):
     evaluation_model: NotRequired[str]
-    evaluation_reasoning_level: NotRequired[Literal["lite", "normal", "high"]]
 
 
 class ScorersDatum43(TypedDict):
@@ -1395,24 +1411,56 @@ TestCaseFilter: TypeAlias = (
 )
 
 
+class StartTestRunRequestBaseline(TypedDict, closed=True):
+    run_id: str
+
+
+class StartTestRunRequestBaseline1(TypedDict, closed=True):
+    candidate_prefix: str
+
+
 class StartTestRunRequest(TypedDict, closed=True):
     case_filter: NotRequired[TestCaseFilter]
     candidate: NotRequired[str]
     candidate_meta: NotRequired[dict[str, Any]]
     trigger: NotRequired[Literal["manual", "ci", "schedule", "api"]]
+    baseline: NotRequired[StartTestRunRequestBaseline | StartTestRunRequestBaseline1]
     stored_traces: NotRequired[bool]
+
+
+TestEnvironmentDefinitionTool = TypedDict(
+    "TestEnvironmentDefinitionTool",
+    {
+        "match": NotRequired[dict[str, Any]],
+        "return": Any,
+    },
+    closed=True,
+)
+
+
+class TestEnvironmentDefinition(TypedDict, closed=True):
+    tools: NotRequired[dict[str, list[TestEnvironmentDefinitionTool]]]
+    seed: NotRequired[dict[str, Any]]
+    extends: NotRequired[str]
 
 
 class StartTestRunResponseCase(TypedDict):
     case_id: str
     input: Any
     headers: dict[str, str]
+    environment: NotRequired[str | None]
+
+
+class StartTestRunResponseEnvironments(TypedDict):
+    description: str | None
+    definition: TestEnvironmentDefinition
 
 
 class StartTestRunResponse(TypedDict):
     run_id: str
     test_suite_version: int
     cases: list[StartTestRunResponseCase]
+    environments: NotRequired[dict[str, StartTestRunResponseEnvironments]]
 
 
 class TestRun(TypedDict):
@@ -1420,6 +1468,7 @@ class TestRun(TypedDict):
     test_suite_id: str
     test_suite_version: int
     scored_from_run_id: str | None
+    baseline_run_id: str | None
     candidate: str | None
     candidate_meta: dict[str, Any]
     trigger: str
@@ -1437,6 +1486,46 @@ class ListTestRunsResponse(TypedDict):
     next_offset: int | None
 
 
+class TestRunComparisonPassRate(TypedDict):
+    value: float | None
+    baseline_value: float | None
+
+
+class TestRunComparisonMetric(TypedDict):
+    name: str
+    rollup: Literal["sum", "mean", "p50"]
+    cases_compared: int
+    value: float
+    baseline_value: float
+    delta: float
+    delta_pct: float | None
+
+
+class TestRunComparisonCaseMetrics(TypedDict):
+    value: float
+    baseline_value: float
+    delta: float
+    delta_pct: float | None
+
+
+class TestRunComparisonCase(TypedDict):
+    case_id: str
+    passed: bool | None
+    baseline_passed: bool | None
+    metrics: dict[str, TestRunComparisonCaseMetrics]
+
+
+class TestRunComparison(TypedDict):
+    run_id: str
+    baseline_run_id: str
+    cases_compared: int
+    pass_rate: TestRunComparisonPassRate
+    metrics: list[TestRunComparisonMetric]
+    newly_failing: list[str]
+    newly_passing: list[str]
+    cases: list[TestRunComparisonCase]
+
+
 class TestResultsResponseResultCheck(TypedDict):
     judge_id: str
     judge_name: str | None
@@ -1450,6 +1539,7 @@ class TestResultsResponseResultCheck(TypedDict):
     reason: str | None
     error_message: str | None
     metrics: dict[str, float]
+    duration_ms: float | None
 
 
 class TestResultsResponseResultPendingCheck(TypedDict):
@@ -1458,7 +1548,7 @@ class TestResultsResponseResultPendingCheck(TypedDict):
     judge_major_version: float
     judge_minor_version: float
     status: Literal[
-        "not_queued", "pending", "running", "completed", "error", "cancelled"
+        "not_queued", "pending", "running", "completed", "error", "cancelled", "skipped"
     ]
     queued_at: str | None
     started_at: str | None
@@ -1471,12 +1561,25 @@ class TestResultsResponseResult(TypedDict):
     conversation_id: str | None
     scored_at: str | None
     passed: bool | None
+    metrics: dict[str, float]
     checks: list[TestResultsResponseResultCheck]
     pending_checks: list[TestResultsResponseResultPendingCheck]
 
 
+class TestResultsResponseMetrics(TypedDict):
+    count: int
+    mean: float
+    sum: float
+    min: float
+    p50: float
+    p95: float
+    max: float
+
+
 class TestResultsResponse(TypedDict):
     results: list[TestResultsResponseResult]
+    run_duration_ms: float | None
+    metrics: dict[str, TestResultsResponseMetrics]
     next_offset: int | None
 
 
@@ -1575,7 +1678,8 @@ class CreatePreprocessingScriptVersionResponse(TypedDict):
 
 
 class TestJevOptimizationCandidateRequest(TypedDict):
-    trace_id: str
+    target_id: str
+    kind: Literal["trace", "session", "conversation"]
     source_code: str
     judge_id: str
     judge_version_id: str
@@ -1648,7 +1752,8 @@ class TestJevOptimizationCandidateResponse(TypedDict):
     judge_major_version: int
     judge_minor_version: int
     score_type: Literal["binary", "categorical"]
-    trace_id: str
+    target_id: str
+    kind: Literal["trace", "session", "conversation"]
     result: (
         TestJevOptimizationCandidateResponseResult
         | TestJevOptimizationCandidateResponseResult1
@@ -1661,9 +1766,25 @@ class TestJevOptimizationCandidateResponse(TypedDict):
     matches: bool | None
 
 
-class TestPreprocessingScriptCandidateRequest(TypedDict):
+class TestPreprocessingScriptCandidateRequestTestPreprocessingScriptCandidateRequest(
+    TypedDict
+):
+    target_id: str
+    kind: Literal["trace", "session", "conversation"]
+    source_code: str
+
+
+class TestPreprocessingScriptCandidateRequestTestPreprocessingScriptCandidateRequest1(
+    TypedDict
+):
     trace_id: str
     source_code: str
+
+
+TestPreprocessingScriptCandidateRequest: TypeAlias = (
+    TestPreprocessingScriptCandidateRequestTestPreprocessingScriptCandidateRequest
+    | TestPreprocessingScriptCandidateRequestTestPreprocessingScriptCandidateRequest1
+)
 
 
 class TestPreprocessingScriptCandidateResponseResult(TypedDict):
@@ -1682,6 +1803,8 @@ class TestPreprocessingScriptCandidateResponseResult1(TypedDict):
 
 
 class TestPreprocessingScriptCandidateResponse(TypedDict):
+    target_id: str
+    kind: Literal["trace", "session", "conversation"]
     result: (
         TestPreprocessingScriptCandidateResponseResult
         | TestPreprocessingScriptCandidateResponseResult1
@@ -1894,11 +2017,13 @@ class ListIssuesResponseIssue(TypedDict):
     diagnosis: str
     impact_summary: str | None
     priority: Literal["low", "medium", "high", "critical"]
-    user_status: Literal["needs_review", "ignored", "resolved", "merged", "monitored"]
+    user_status: Literal[
+        "needs_review", "ignored", "resolved", "merged", "monitored", "fix_in_progress"
+    ]
     production_activity: Literal["new", "ongoing", "increasing", "recurring"]
     first_seen_at: str | None
     last_seen_at: str | None
-    evidence_source: Literal["traces", "conversations"]
+    evidence_source: Literal["traces", "conversations", "self_reports"]
     evidence_count: float
     agent_reasoning: str | None
     monitoring_judge_id: str | None
@@ -1959,6 +2084,8 @@ class GetIssueResponseIssueEvent(TypedDict):
         "coding_handoff",
         "property_changed",
         "monitored",
+        "fix_started",
+        "fix_shipped",
     ]
     message: str | None
     metadata: dict[str, Any]
@@ -1974,11 +2101,13 @@ class GetIssueResponseIssue(TypedDict):
     diagnosis: str
     impact_summary: str | None
     priority: Literal["low", "medium", "high", "critical"]
-    user_status: Literal["needs_review", "ignored", "resolved", "merged", "monitored"]
+    user_status: Literal[
+        "needs_review", "ignored", "resolved", "merged", "monitored", "fix_in_progress"
+    ]
     production_activity: Literal["new", "ongoing", "increasing", "recurring"]
     first_seen_at: str | None
     last_seen_at: str | None
-    evidence_source: Literal["traces", "conversations"]
+    evidence_source: Literal["traces", "conversations", "self_reports"]
     evidence_count: float
     agent_reasoning: str | None
     monitoring_judge_id: str | None
@@ -1988,6 +2117,7 @@ class GetIssueResponseIssue(TypedDict):
     cited_items: list[GetIssueResponseIssueCitedItem]
     cited_items_total: int
     events_total: int
+    fix_shipped_at: str | None
     events: list[GetIssueResponseIssueEvent]
 
 
@@ -2024,11 +2154,13 @@ class UpdateIssueResponseIssue(TypedDict):
     diagnosis: str
     impact_summary: str | None
     priority: Literal["low", "medium", "high", "critical"]
-    user_status: Literal["needs_review", "ignored", "resolved", "merged", "monitored"]
+    user_status: Literal[
+        "needs_review", "ignored", "resolved", "merged", "monitored", "fix_in_progress"
+    ]
     production_activity: Literal["new", "ongoing", "increasing", "recurring"]
     first_seen_at: str | None
     last_seen_at: str | None
-    evidence_source: Literal["traces", "conversations"]
+    evidence_source: Literal["traces", "conversations", "self_reports"]
     evidence_count: float
     agent_reasoning: str | None
     monitoring_judge_id: str | None
@@ -2115,6 +2247,22 @@ class ListJudgesResponseJudge(TypedDict):
     online_evaluation_mode: Literal["continuous", "on_demand"]
     online_environment_names: list[str] | None
     online_sampling_rate: float
+
+
+class ListJudgesResponseJudge1RuntimeProfile(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class ListJudgesResponseJudge1RuntimeProfile1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
 
 
 class ListJudgesResponseJudge1Output(TypedDict):
@@ -2262,6 +2410,11 @@ class ListJudgesResponseJudge1(TypedDict):
     is_production: bool
     optimistic_eval_enabled: bool
     reasoning_level: Literal["lite", "normal", "high"] | None
+    runtime_profile: (
+        ListJudgesResponseJudge1RuntimeProfile
+        | ListJudgesResponseJudge1RuntimeProfile1
+        | None
+    )
     outputs: list[ListJudgesResponseJudge1Output]
     online_environment_names: list[str] | None
     online_evaluation_mode: Literal["continuous", "on_demand"]
@@ -2419,9 +2572,9 @@ class CreateJudgeRequestJudgeInitialVersionAdvancedSettings(TypedDict):
     online_environment_names: list[str] | None
     online_evaluation_mode: Literal["continuous", "on_demand"]
     online_sampling_rate: float
-    online_span_triggers: (
+    online_span_triggers: NotRequired[
         CreateJudgeRequestJudgeInitialVersionAdvancedSettingsOnlineSpanTriggers
-    )
+    ]
     online_session_scoring: bool
     session_evaluation_count_enabled: NotRequired[bool | None]
     session_evaluation_idle_enabled: NotRequired[bool | None]
@@ -2440,6 +2593,7 @@ class CreateJudgeRequestJudgeConfig(TypedDict):
     prompt: str
     description: NotRequired[str | None]
     reasoningLevel: NotRequired[Literal["lite", "normal", "high"]]
+    runtimeProfileId: NotRequired[str]
     minScore: NotRequired[float]
     maxScore: NotRequired[float]
 
@@ -2599,9 +2753,9 @@ class CreateJudgeRequestJudge1InitialVersionAdvancedSettings(TypedDict):
     online_environment_names: list[str] | None
     online_evaluation_mode: Literal["continuous", "on_demand"]
     online_sampling_rate: float
-    online_span_triggers: (
+    online_span_triggers: NotRequired[
         CreateJudgeRequestJudge1InitialVersionAdvancedSettingsOnlineSpanTriggers
-    )
+    ]
     online_session_scoring: bool
     session_evaluation_count_enabled: NotRequired[bool | None]
     session_evaluation_idle_enabled: NotRequired[bool | None]
@@ -2763,9 +2917,9 @@ class CreateJudgeRequestJudge1InitialVersion1AdvancedSettings(TypedDict):
     online_environment_names: list[str] | None
     online_evaluation_mode: Literal["continuous", "on_demand"]
     online_sampling_rate: float
-    online_span_triggers: (
+    online_span_triggers: NotRequired[
         CreateJudgeRequestJudge1InitialVersion1AdvancedSettingsOnlineSpanTriggers
-    )
+    ]
     online_session_scoring: bool
     session_evaluation_count_enabled: NotRequired[bool | None]
     session_evaluation_idle_enabled: NotRequired[bool | None]
@@ -2956,9 +3110,9 @@ class CreateJudgeRequestJudge2InitialVersionAdvancedSettings(TypedDict):
     online_environment_names: list[str] | None
     online_evaluation_mode: Literal["continuous", "on_demand"]
     online_sampling_rate: float
-    online_span_triggers: (
+    online_span_triggers: NotRequired[
         CreateJudgeRequestJudge2InitialVersionAdvancedSettingsOnlineSpanTriggers
-    )
+    ]
     online_session_scoring: bool
     session_evaluation_count_enabled: NotRequired[bool | None]
     session_evaluation_idle_enabled: NotRequired[bool | None]
@@ -3185,7 +3339,8 @@ class UpdateJudgeRequestUpdateNewVersionAdvancedSettings(TypedDict):
 class UpdateJudgeRequestUpdateNewVersionConfig(TypedDict):
     prompt: str
     description: str | None
-    reasoningLevel: Literal["lite", "normal", "high"]
+    reasoningLevel: NotRequired[Literal["lite", "normal", "high"]]
+    runtimeProfileId: NotRequired[str]
     minScore: float
     maxScore: float
 
@@ -3355,7 +3510,8 @@ class UpdateJudgeRequestUpdateNewVersion1AdvancedSettings(TypedDict):
 class UpdateJudgeRequestUpdateNewVersion1Config(TypedDict):
     prompt: str
     description: str | None
-    reasoningLevel: Literal["lite", "normal", "high"]
+    reasoningLevel: NotRequired[Literal["lite", "normal", "high"]]
+    runtimeProfileId: NotRequired[str]
     minScore: float
     maxScore: float
 
@@ -3525,7 +3681,8 @@ class UpdateJudgeRequestUpdateNewVersion2AdvancedSettings(TypedDict):
 class UpdateJudgeRequestUpdateNewVersion2Config(TypedDict):
     prompt: str
     description: str | None
-    reasoningLevel: Literal["lite", "normal", "high"]
+    reasoningLevel: NotRequired[Literal["lite", "normal", "high"]]
+    runtimeProfileId: NotRequired[str]
     minScore: float
     maxScore: float
 
@@ -4529,6 +4686,7 @@ class UpdateJudgeRequestUpdateNewVersionFromSourceConfig(TypedDict):
     prompt: NotRequired[str]
     description: NotRequired[str | None]
     reasoningLevel: NotRequired[Literal["lite", "normal", "high"]]
+    runtimeProfileId: NotRequired[str]
     minScore: NotRequired[float]
     maxScore: NotRequired[float]
     bundleBase64: NotRequired[str]
@@ -4742,7 +4900,7 @@ class GetJudgeResponseOptimisticEvalEligibility(TypedDict):
             "unsupported_judge_type",
             "unsupported_output_type",
             "missing_categorical_outputs",
-            "session_scope",
+            "conversation_scope",
             "uses_connections",
         ]
     ]
@@ -4882,11 +5040,28 @@ class GetJudgeResponseJudgeOnlineSpanTriggers(TypedDict):
     conditions: list[Any]
 
 
+class GetJudgeResponseJudgeRuntimeProfile(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class GetJudgeResponseJudgeRuntimeProfile1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
+
+
 class GetJudgeResponseJudgeDefinition(TypedDict):
     id: str
     description: str | None
     prompt: str
     reasoning_level: Literal["lite", "normal", "high"]
+    runtime_profile_id: str | None
     min_score: float
     max_score: float
     threshold: float
@@ -4919,6 +5094,11 @@ class GetJudgeResponseJudge(TypedDict):
     session_evaluation_idle_enabled: bool | None
     session_evaluation_min_candidate_traces: float | None
     session_evaluation_max_wait_minutes: float | None
+    runtime_profile: (
+        GetJudgeResponseJudgeRuntimeProfile
+        | GetJudgeResponseJudgeRuntimeProfile1
+        | None
+    )
     execution_mode: NotRequired[Literal["internal"]]
     judge_type: Literal["prompt"]
     definition: GetJudgeResponseJudgeDefinition
@@ -5058,6 +5238,22 @@ class GetJudgeResponseJudge1OnlineSpanTriggers(TypedDict):
     conditions: list[Any]
 
 
+class GetJudgeResponseJudge1RuntimeProfile(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class GetJudgeResponseJudge1RuntimeProfile1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
+
+
 class GetJudgeResponseJudge1Definition(TypedDict):
     id: str
     description: str | None
@@ -5097,6 +5293,11 @@ class GetJudgeResponseJudge1(TypedDict):
     session_evaluation_idle_enabled: bool | None
     session_evaluation_min_candidate_traces: float | None
     session_evaluation_max_wait_minutes: float | None
+    runtime_profile: (
+        GetJudgeResponseJudge1RuntimeProfile
+        | GetJudgeResponseJudge1RuntimeProfile1
+        | None
+    )
     execution_mode: NotRequired[Literal["internal"]]
     judge_type: Literal["custom"]
     definition: GetJudgeResponseJudge1Definition
@@ -5236,6 +5437,22 @@ class GetJudgeResponseJudge2OnlineSpanTriggers(TypedDict):
     conditions: list[Any]
 
 
+class GetJudgeResponseJudge2RuntimeProfile(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class GetJudgeResponseJudge2RuntimeProfile1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
+
+
 class GetJudgeResponseJudge2Definition(TypedDict):
     id: str
     expression: Any
@@ -5268,6 +5485,11 @@ class GetJudgeResponseJudge2(TypedDict):
     session_evaluation_idle_enabled: bool | None
     session_evaluation_min_candidate_traces: float | None
     session_evaluation_max_wait_minutes: float | None
+    runtime_profile: (
+        GetJudgeResponseJudge2RuntimeProfile
+        | GetJudgeResponseJudge2RuntimeProfile1
+        | None
+    )
     execution_mode: NotRequired[Literal["internal"]]
     judge_type: Literal["deterministic"]
     definition: GetJudgeResponseJudge2Definition
@@ -5407,6 +5629,22 @@ class GetJudgeResponseJudge3OnlineSpanTriggers(TypedDict):
     conditions: list[Any]
 
 
+class GetJudgeResponseJudge3RuntimeProfile(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class GetJudgeResponseJudge3RuntimeProfile1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
+
+
 class GetJudgeResponseJudge3(TypedDict):
     id: str
     name: str
@@ -5434,6 +5672,11 @@ class GetJudgeResponseJudge3(TypedDict):
     session_evaluation_idle_enabled: bool | None
     session_evaluation_min_candidate_traces: float | None
     session_evaluation_max_wait_minutes: float | None
+    runtime_profile: (
+        GetJudgeResponseJudge3RuntimeProfile
+        | GetJudgeResponseJudge3RuntimeProfile1
+        | None
+    )
     execution_mode: Literal["external"]
     judge_type: None
     definition: None
@@ -5598,6 +5841,58 @@ class ListJudgeActionGroupsResponse(TypedDict):
     action_groups: list[ListJudgeActionGroupsResponseActionGroup]
 
 
+class ListJudgeRuntimeProfilesResponseRuntimeProfiles(TypedDict):
+    id: str
+    is_preset: Literal[True]
+    name: Literal["lite", "normal", "high"]
+    description: str
+
+
+class ListJudgeRuntimeProfilesResponseRuntimeProfiles1(TypedDict):
+    id: str
+    is_preset: Literal[False]
+    name: str
+    description: str
+    model: str
+    reasoning_effort: Literal["low", "medium", "high"]
+
+
+class ListJudgeRuntimeProfilesResponse(TypedDict):
+    runtime_profiles: list[
+        ListJudgeRuntimeProfilesResponseRuntimeProfiles
+        | ListJudgeRuntimeProfilesResponseRuntimeProfiles1
+    ]
+
+
+class ListSystemOneJudgeOpportunitiesResponseOpportunity(TypedDict):
+    judge_id: str
+    judge_name: str
+    judge_version_id: str
+    judge_major_version: int
+    judge_minor_version: int
+    assessment_version: int
+    reason: str
+    agreement_percent: float | None
+    agreement_count: int | None
+    comparison_count: int
+    cost_reduction_percent: float | None
+    cost_sample_count: int
+
+
+class ListSystemOneJudgeOpportunitiesResponse(TypedDict):
+    opportunities: list[ListSystemOneJudgeOpportunitiesResponseOpportunity]
+
+
+class ApplySystemOneJudgeOpportunityRequest(TypedDict):
+    judge_version_id: str
+    assessment_version: int
+    auto_apply_enabled: NotRequired[bool]
+
+
+class ApplySystemOneJudgeOpportunityResponse(TypedDict):
+    judge_version_id: str
+
+
 class ListMemoryEntriesResponseEntry(TypedDict):
     id: str
     name: str
@@ -5720,6 +6015,7 @@ class ListScheduledTasksResponseTask(TypedDict):
     instructions: str | None
     mode: Literal["fast", "deep_research"]
     tool_permission_mode: Literal["auto_require_permission", "always_accept"]
+    environment_names: list[str]
     created_by: str | None
     created_at: str
     updated_at: str
@@ -5729,6 +6025,9 @@ class ListScheduledTasksResponseTask(TypedDict):
 
 class ListScheduledTasksResponse(TypedDict):
     tasks: list[ListScheduledTasksResponseTask]
+
+
+CreateScheduledTaskRequestEnvironmentName: TypeAlias = str
 
 
 class CreateScheduledTaskRequestScheduleCadence(TypedDict):
@@ -5777,6 +6076,7 @@ class CreateScheduledTaskRequest(TypedDict):
     tool_permission_mode: NotRequired[
         Literal["auto_require_permission", "always_accept"]
     ]
+    environment_names: NotRequired[list[CreateScheduledTaskRequestEnvironmentName]]
     schedule: NotRequired[CreateScheduledTaskRequestSchedule]
     slack_channel_ids: NotRequired[list[str]]
 
@@ -5829,6 +6129,7 @@ class CreateScheduledTaskResponseTask(TypedDict):
     instructions: str | None
     mode: Literal["fast", "deep_research"]
     tool_permission_mode: Literal["auto_require_permission", "always_accept"]
+    environment_names: list[str]
     created_by: str | None
     created_at: str
     updated_at: str
@@ -5888,6 +6189,7 @@ class GetScheduledTaskResponseTask(TypedDict):
     instructions: str | None
     mode: Literal["fast", "deep_research"]
     tool_permission_mode: Literal["auto_require_permission", "always_accept"]
+    environment_names: list[str]
     created_by: str | None
     created_at: str
     updated_at: str
@@ -5897,6 +6199,9 @@ class GetScheduledTaskResponseTask(TypedDict):
 
 class GetScheduledTaskResponse(TypedDict):
     task: GetScheduledTaskResponseTask
+
+
+UpdateScheduledTaskRequestEnvironmentName: TypeAlias = str
 
 
 class UpdateScheduledTaskRequestScheduleCadence(TypedDict):
@@ -5945,6 +6250,7 @@ class UpdateScheduledTaskRequest(TypedDict):
     tool_permission_mode: NotRequired[
         Literal["auto_require_permission", "always_accept"]
     ]
+    environment_names: NotRequired[list[UpdateScheduledTaskRequestEnvironmentName]]
     schedule: NotRequired[UpdateScheduledTaskRequestSchedule]
     slack_channel_ids: NotRequired[list[str]]
 
@@ -5997,6 +6303,7 @@ class UpdateScheduledTaskResponseTask(TypedDict):
     instructions: str | None
     mode: Literal["fast", "deep_research"]
     tool_permission_mode: Literal["auto_require_permission", "always_accept"]
+    environment_names: list[str]
     created_by: str | None
     created_at: str
     updated_at: str
@@ -6182,6 +6489,7 @@ class EvaluateTracesResponseTraceSkippedItem(TypedDict):
         "session_already_claimed",
         "usage_limited",
         "rate_limited",
+        "already_scored",
     ]
 
 
@@ -6202,6 +6510,7 @@ class EvaluateTracesResponse(TypedDict):
 class EvaluateAllTracesRequest(TypedDict):
     judge_names: NotRequired[list[str]]
     limit: NotRequired[int]
+    rescore: NotRequired[bool]
 
 
 class EvaluateAllTracesResponseTraceSkippedItem(TypedDict):
@@ -6215,6 +6524,7 @@ class EvaluateAllTracesResponseTraceSkippedItem(TypedDict):
         "session_already_claimed",
         "usage_limited",
         "rate_limited",
+        "already_scored",
     ]
 
 
