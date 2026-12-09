@@ -59,7 +59,12 @@ def test_compare_reads_the_runs_comparison_against_its_baseline():
         {},
         {},
     )
-    assert client._request.call_args_list[1].args[3] == {"baseline_run_id": "r0"}
+    assert client._request.call_args_list[1].args == (
+        "GET",
+        "https://api.example.com/v1/projects/p1/test-suites/runs/r2/compare",
+        {},
+        {"baseline_run_id": "r0"},
+    )
 
 
 def test_an_id_that_leaves_the_test_suites_route_is_rejected():

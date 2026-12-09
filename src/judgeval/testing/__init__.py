@@ -28,6 +28,7 @@ from typing import (
     Optional,
     TypedDict,
     TypeVar,
+    Union,
     cast,
     overload,
 )
@@ -40,7 +41,12 @@ from judgeval.exceptions import (
     map_judgment_api_error,
 )
 from judgeval.internal.api import JudgmentSyncClient
-from judgeval.internal.api.models import TestRunComparison
+from judgeval.internal.api.models import (
+    StartTestRunRequestBaseline,
+    StartTestRunRequestBaseline1,
+    TestResultsResponseMetrics,
+    TestRunComparison,
+)
 from judgeval.utils.url import url_for
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -88,7 +94,7 @@ class RunSummary(TypedDict):
     scored_from_run_id: Optional[str]
     #: The run this run is compared against by default; set with ``baseline``
     #: when the run starts.
-    baseline_run_id: NotRequired[Optional[str]]
+    baseline_run_id: Optional[str]
     candidate: Optional[str]
     candidate_meta: Dict[str, Any]
     trigger: str
@@ -129,23 +135,19 @@ class CaseResult(TypedDict):
     #: Numbers measured for the case, by name: ``duration_ms``, ``cost_usd``,
     #: ``total_tokens``, ``llm_calls`` and ``tool_calls`` where the platform
     #: could measure them, and what its Code judges recorded.
-    metrics: NotRequired[Dict[str, float]]
+    metrics: Dict[str, float]
 
 
-class MetricSummary(TypedDict):
-    count: int
-    mean: float
-    sum: float
-    min: float
-    p50: float
-    p95: float
-    max: float
+#: A metric across a run's cases: count, mean, sum, min, p50, p95 and max.
+MetricSummary = TestResultsResponseMetrics
+#: ``{"run_id": ...}`` or ``{"candidate_prefix": ...}``.
+Baseline = Union[StartTestRunRequestBaseline, StartTestRunRequestBaseline1]
 
 
 class RunResults(TypedDict):
     results: List[CaseResult]
     #: Each metric across every case of the run that has it, by name.
-    metrics: NotRequired[Dict[str, MetricSummary]]
+    metrics: Dict[str, MetricSummary]
     #: Milliseconds from the first check being queued to the last check
     #: finishing; ``None`` until a check finishes.
     run_duration_ms: Optional[float]
@@ -816,7 +818,7 @@ class TestRunsFactory(ProjectScopedFactory):
         candidate_meta: Optional[Dict[str, Any]] = None,
         trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
         stored_traces: Optional[bool] = None,
-        baseline: Optional[Dict[str, str]] = None,
+        baseline: Optional[Baseline] = None,
     ) -> StartedRun:
         """Start a run of the test suite's latest published version.
 
@@ -861,7 +863,7 @@ class TestRunsFactory(ProjectScopedFactory):
         candidate: Optional[str] = None,
         candidate_meta: Optional[Dict[str, Any]] = None,
         trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
-        baseline: Optional[Dict[str, str]] = None,
+        baseline: Optional[Baseline] = None,
         max_concurrency: int = 4,
         timeout_seconds: float = 900,
         on_progress: Optional[Callable[[RunStage, int, int], None]] = None,
@@ -1034,6 +1036,9 @@ class TestRunsFactory(ProjectScopedFactory):
 
 __all__ = (
     "NO_MATCH",
+    "Baseline",
+    "MetricSummary",
+    "TestRunComparison",
     "CaseResult",
     "CheckResult",
     "EnvironmentDefinition",
