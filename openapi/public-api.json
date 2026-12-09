@@ -9199,7 +9199,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Start an eval backfill",
-        "description": "Label a time window of traces, sessions or conversations with judges, then add the targets that meet each rule to its dataset. Without rules the run only scores. Runs asynchronously and spends Judgment Units on targets the judges have not scored; preview the run first.",
+        "description": "Label a time window of traces, sessions or conversations with judges, then add the targets that meet each rule to its dataset. Without rules the run only scores. By default it skips traces from test-suite runs, as online evaluation does; set include_test_run_traces to also score them, e.g. to backfill a judge onto a test run's traces. Runs asynchronously and spends Judgment Units on targets the judges have not scored; preview the run first.",
         "x-mcp": {
           "tool": "start_eval_backfill",
           "toolset": "datasets"
@@ -9269,6 +9269,10 @@
                   "apply_judge_scope": {
                     "default": false,
                     "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "include_test_run_traces": {
+                    "description": "Also score traces, sessions and conversations from test-suite runs, which are skipped by default as online evaluation skips them; set it to backfill a judge onto a test run's traces",
                     "type": "boolean"
                   },
                   "max_targets": {
@@ -10419,7 +10423,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Preview an eval backfill",
-        "description": "Count the targets an eval backfill would label and estimate its Judgment Units, without starting it. Pass the same environments and apply_judge_scope as the run. With apply_judge_scope, the count includes the judges' environment filters but not their run conditions, so it is an upper bound. Show this to the user before start_eval_backfill.",
+        "description": "Count the targets an eval backfill would label and estimate its Judgment Units, without starting it. Pass the same environments, apply_judge_scope and include_test_run_traces as the run; test-suite run traces are skipped unless include_test_run_traces is set. With apply_judge_scope, the count includes the judges' environment filters but not their run conditions, so it is an upper bound. Show this to the user before start_eval_backfill.",
         "x-mcp": {
           "tool": "preview_eval_backfill",
           "toolset": "datasets"
@@ -10489,6 +10493,10 @@
                   "apply_judge_scope": {
                     "default": false,
                     "description": "Score a target only with the judges that would score it online, by each judge's environment filter and run conditions, not its sampling rate. Narrows environments further; a target no judge would score is passed over and not counted toward max_targets",
+                    "type": "boolean"
+                  },
+                  "include_test_run_traces": {
+                    "description": "Also score traces, sessions and conversations from test-suite runs, which are skipped by default as online evaluation skips them; set it to backfill a judge onto a test run's traces",
                     "type": "boolean"
                   },
                   "max_targets": {

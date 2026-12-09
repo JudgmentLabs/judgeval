@@ -1946,6 +1946,7 @@ class StartEvalBackfillRequest(TypedDict):
     trace_filter: NotRequired[StartEvalBackfillRequestTraceFilter]
     environments: NotRequired[list[str]]
     apply_judge_scope: NotRequired[bool]
+    include_test_run_traces: NotRequired[bool]
     max_targets: int
     rescore: NotRequired[bool]
     rules: NotRequired[list[StartEvalBackfillRequestRule]]
@@ -2240,6 +2241,7 @@ class PreviewEvalBackfillRequest(TypedDict):
     trace_filter: NotRequired[PreviewEvalBackfillRequestTraceFilter]
     environments: NotRequired[list[str]]
     apply_judge_scope: NotRequired[bool]
+    include_test_run_traces: NotRequired[bool]
     max_targets: int
 
 
