@@ -676,6 +676,11 @@ _ValidationError.__name__ = "ValidationError"
         (None, "Input validation error: x", "invalid_input"),
         (None, "Invalid arguments for tool add: too many", "invalid_input"),
         (
+            _ValidationError("1 validation error for Out"),
+            "Error executing tool add",
+            "ValidationError",
+        ),
+        (
             _UnexpectedToolError("Error executing tool add"),
             "Error executing tool add",
             "tool_error",
@@ -761,7 +766,7 @@ async def test_exception_event_respects_capture_and_redaction(
     observer = McpObserver(options, server_name="orders", server_version="1")
 
     async def fail(_arguments):
-        raise TimeoutError(secret)
+        raise TimeoutError("secret-token-xyz")
 
     with pytest.raises(TimeoutError):
         await observer.observe(

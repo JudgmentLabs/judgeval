@@ -38,6 +38,7 @@ from ._observer import (
     ResolveOriginalTool,
     attempt,
     capture_mcp_call_error,
+    clear_captured_mcp_call_error,
     mark_mcp_call_error,
     set_mcp_caller,
 )
@@ -220,6 +221,7 @@ def _wrap_async_tool_errors(owner: Any, attr: str) -> None:
 
     @functools.wraps(original)
     async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        clear_captured_mcp_call_error()
         try:
             return await original(*args, **kwargs)
         except Exception as error:

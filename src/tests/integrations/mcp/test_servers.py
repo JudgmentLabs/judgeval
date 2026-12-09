@@ -615,3 +615,139 @@ async def test_real_server_redacts_captured_exception_messages_and_tracebacks(
     assert secret not in str(event.attributes.get("exception.message", ""))
     assert secret not in str(event.attributes.get("exception.stacktrace", ""))
     assert "Traceback" in str(event.attributes.get("exception.stacktrace", ""))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_real_server_classifies_invalid_structured_output_as_invalid_output(
+    style, tracer, collecting_exporter
+):
+    if style in LOW_LEVEL:
+        pytest.skip("structured return model conversion is high-level only")
+    if style == "mcp1-fastmcp":
+        from mcp.server.fastmcp import FastMCP
+        from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+
+        if not hasattr(FuncMetadata, "convert_result"):
+            pytest.skip("mcp 1.6 does not validate structured output models")
+    elif style == "mcp2-mcpserver":
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    else:
+        from fastmcp import FastMCP
+
+    from pydantic import BaseModel
+
+    class OutputModel(BaseModel):
+        count: int
+
+    def bad_output(x: int) -> OutputModel:
+        return "not-an-output"  # type: ignore[return-value]
+
+    def body_validation(x: int) -> str:
+        OutputModel(count="not-an-int")  # type: ignore[arg-type]
+        return "ok"
+
+    orders = Orders(FastMCP("orders"), style)
+    orders.server.tool()(bad_output)
+    orders.server.tool()(body_validation)
+    instrument_mcp_server(orders.server)
+
+    async with connect(orders) as client:
+        await client.call("bad_output", {"x": 1})
+        await client.call("bad_output", {"x": "not-an-int"})
+        await client.call("body_validation", {"x": 1})
+    tracer.force_flush()
+
+    calls = [
+        span
+        for span in collecting_exporter.spans
+        if span.attributes.get("mcp.method.name") == "tools/call"
+    ]
+    out_span, in_span, body_span = calls[0], calls[1], calls[2]
+    assert out_span.attributes["judgment.mcp.outcome"] == "error"
+    assert out_span.attributes["judgment.mcp.error_type"] == "invalid_output"
+    assert out_span.attributes["error.type"] == "invalid_output"
+
+    assert in_span.attributes["judgment.mcp.outcome"] == "error"
+    assert in_span.attributes["judgment.mcp.error_type"] == "invalid_input"
+    assert in_span.attributes["error.type"] == "invalid_input"
+
+    assert body_span.attributes["judgment.mcp.outcome"] == "error"
+    assert body_span.attributes["judgment.mcp.error_type"] == "ValidationError"
+    assert body_span.attributes["error.type"] == "ValidationError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_fastmcp_retry_middleware_recovery_and_latest_error(
+    style, tracer, collecting_exporter
+):
+    if style != "fastmcp":
+        pytest.skip("RetryMiddleware retry loop applies to FastMCP")
+
+    from fastmcp import FastMCP
+
+    try:
+        from fastmcp.server.middleware.error_handling import RetryMiddleware
+    except ImportError:
+        pytest.skip("FastMCP RetryMiddleware unavailable")
+
+    if not hasattr(FastMCP, "call_tool"):
+        pytest.skip("FastMCP 2.x has no outer call_tool middleware loop")
+
+    class PermanentFailureError(RuntimeError):
+        pass
+
+    attempts = {"flaky": 0, "exhaust": 0}
+
+    def flaky_tool() -> str:
+        attempts["flaky"] += 1
+        if attempts["flaky"] == 1:
+            raise TimeoutError("transient timeout")
+        return "recovered"
+
+    def exhaust_tool() -> str:
+        attempts["exhaust"] += 1
+        if attempts["exhaust"] == 1:
+            raise TimeoutError("transient timeout")
+        raise PermanentFailureError("permanent error")
+
+    server = FastMCP(
+        "orders",
+        middleware=[
+            RetryMiddleware(
+                max_retries=2,
+                base_delay=0.0,
+                retry_exceptions=(TimeoutError,),
+            )
+        ],
+    )
+    server.tool()(flaky_tool)
+    server.tool()(exhaust_tool)
+    orders = Orders(server, style)
+    instrument_mcp_server(orders.server)
+
+    async with connect(orders) as client:
+        await client.call("flaky_tool", {})
+        await client.call("exhaust_tool", {})
+    tracer.force_flush()
+
+    calls = [
+        span
+        for span in collecting_exporter.spans
+        if span.attributes.get("mcp.method.name") == "tools/call"
+    ]
+    recovered_span, exhausted_span = calls[0], calls[1]
+
+    assert recovered_span.attributes["judgment.mcp.outcome"] == "success"
+    assert "error.type" not in recovered_span.attributes
+    assert "judgment.mcp.error_type" not in recovered_span.attributes
+    assert [e for e in recovered_span.events if e.name == "exception"] == []
+
+    assert exhausted_span.attributes["judgment.mcp.outcome"] == "error"
+    assert (
+        exhausted_span.attributes["judgment.mcp.error_type"] == "PermanentFailureError"
+    )
+    assert exhausted_span.attributes["error.type"] == "PermanentFailureError"
+    event = next(e for e in exhausted_span.events if e.name == "exception")
+    assert event.attributes["exception.type"].endswith("PermanentFailureError")

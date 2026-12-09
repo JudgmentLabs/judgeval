@@ -105,7 +105,13 @@ _GENERIC_ERROR_NAMES = frozenset(
     }
 )
 # Framework wrapper exceptions whose `__cause__` carries the underlying failure.
-_WRAPPER_ERROR_NAMES = frozenset({"ToolError", "UnexpectedToolError"})
+_WRAPPER_ERROR_NAMES = frozenset({"ToolError", "UnexpectedToolError", "_ToolBodyError"})
+_OUTPUT_CONVERSION_FRAMES = (
+    ("/mcp/server/mcpserver/utilities/func_metadata.py", "convert_result"),
+    ("/mcp/server/fastmcp/utilities/func_metadata.py", "convert_result"),
+    ("/fastmcp/tools/base.py", "convert_result"),
+    ("/fastmcp/tools/tool.py", "__init__"),
+)
 
 
 @dataclass(frozen=True)
@@ -218,6 +224,7 @@ ListTools = Callable[[Optional[str]], Awaitable[Tuple[ListedTools, Optional[str]
 @dataclass
 class _CallRecord:
     error: Optional[BaseException] = None
+    captured_error: Optional[BaseException] = None
     caller: Dict[str, Optional[str]] = field(default_factory=dict)
     identified: bool = False
     failure: Optional[Tuple[str, Optional[str]]] = None
@@ -247,11 +254,26 @@ def mark_mcp_call_error(error: BaseException) -> None:
         record.error = error
 
 
-def capture_mcp_call_error(error: BaseException) -> None:
-    """Records a framework-caught tool error unless one is already recorded."""
+def clear_captured_mcp_call_error() -> None:
+    """Resets any framework-captured error at the start of a tool attempt."""
     record = _records.get()
-    if record is not None and record.error is None:
-        record.error = _unwrap_tool_error(error)
+    if record is not None:
+        record.captured_error = None
+
+
+def capture_mcp_call_error(error: BaseException) -> None:
+    """Records a framework-caught tool error without turning a later success into a failure."""
+    record = _records.get()
+    if record is None or record.error is not None:
+        return
+    unwrapped = _unwrap_tool_error(error)
+    if (
+        record.captured_error is not None
+        and type(unwrapped).__name__ in _GENERIC_ERROR_NAMES
+        and type(record.captured_error).__name__ not in _GENERIC_ERROR_NAMES
+    ):
+        return
+    record.captured_error = unwrapped
 
 
 def _unwrap_tool_error(error: BaseException) -> BaseException:
@@ -1036,7 +1058,7 @@ class McpObserver:
     ) -> Tuple[str, Optional[str]]:
         if record.failure is not None:
             return record.failure
-        error = record.error
+        error = record.error if record.error is not None else record.captured_error
         message = (
             attempt(lambda: adapter.first_text(result)) if result is not None else None
         )
@@ -1069,12 +1091,17 @@ class McpObserver:
                 if unknown.group("state") == "disabled"
                 else "unknown_tool"
             )
-        if message is not None and _INVALID_OUTPUT.search(message) is not None:
+        if (
+            message is not None and _INVALID_OUTPUT.search(message) is not None
+        ) or _is_output_validation_error(error):
             return "invalid_output"
+        error_text = _error_message(error) if error is not None else None
         if (
             code == _INVALID_PARAMS_CODE
             or (message is not None and _INVALID_INPUT.search(message) is not None)
-            or (error is not None and type(error).__name__ == "ValidationError")
+            or (
+                error_text is not None and _INVALID_INPUT.search(error_text) is not None
+            )
         ):
             return "invalid_input"
         name = type(error).__name__ if error is not None else None
@@ -1098,7 +1125,7 @@ class McpObserver:
         error_type: str,
         failure_message: Optional[str],
     ) -> None:
-        error = record.error
+        error = record.error if record.error is not None else record.captured_error
         exception_type = (
             _exception_type_name(error) if error is not None else error_type
         )
@@ -1205,6 +1232,19 @@ def _exception_type_name(error: BaseException) -> str:
     return f"{module}.{qualname}" if module and module != "builtins" else qualname
 
 
+def _is_output_validation_error(error: Optional[BaseException]) -> bool:
+    if error is None or error.__traceback__ is None:
+        return False
+    for frame in traceback.extract_tb(error.__traceback__):
+        path = frame.filename.replace("\\", "/")
+        if any(
+            frame.name == fn and path.endswith(module)
+            for module, fn in _OUTPUT_CONVERSION_FRAMES
+        ):
+            return True
+    return False
+
+
 def _format_stacktrace(
     error: BaseException,
     exception_type: str,
@@ -1218,7 +1258,12 @@ def _format_stacktrace(
         return "".join(
             traceback.format_exception(type(error), error, error.__traceback__)
         )[:_MAX_STACKTRACE_LENGTH]
-    frames = "".join(traceback.format_tb(error.__traceback__))
+    frames = "".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}\n'
+        for frame in traceback.StackSummary.extract(
+            traceback.walk_tb(error.__traceback__), lookup_lines=False
+        )
+    )
     tail = (
         f"{exception_type}: {message}\n"
         if message is not None
