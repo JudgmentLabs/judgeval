@@ -28,6 +28,7 @@ from typing import (
     Optional,
     TypedDict,
     TypeVar,
+    Union,
     cast,
     overload,
 )
@@ -40,6 +41,12 @@ from judgeval.exceptions import (
     map_judgment_api_error,
 )
 from judgeval.internal.api import JudgmentSyncClient
+from judgeval.internal.api.models import (
+    StartTestRunRequestBaseline,
+    StartTestRunRequestBaseline1,
+    TestResultsResponseMetrics,
+    TestRunComparison,
+)
 from judgeval.utils.url import url_for
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -85,6 +92,9 @@ class RunSummary(TypedDict):
     test_suite_id: str
     test_suite_version: int
     scored_from_run_id: Optional[str]
+    #: The run this run is compared against by default; set with ``baseline``
+    #: when the run starts.
+    baseline_run_id: Optional[str]
     candidate: Optional[str]
     candidate_meta: Dict[str, Any]
     trigger: str
@@ -109,6 +119,11 @@ class CheckResult(TypedDict):
     error_message: Optional[str]
     #: The judge's name, or ``None`` if the judge was deleted.
     judge_name: NotRequired[Optional[str]]
+    #: Numbers a Code judge recorded with ``Judge.metric()``, by metric name.
+    metrics: Dict[str, float]
+    #: How long the judge ran on the case, in milliseconds; ``None`` for
+    #: judges that do not report it.
+    duration_ms: Optional[float]
 
 
 class CaseResult(TypedDict):
@@ -117,10 +132,25 @@ class CaseResult(TypedDict):
     scored_at: Optional[str]
     passed: Optional[bool]
     checks: List[CheckResult]
+    #: Numbers measured for the case, by name: ``duration_ms``, ``cost_usd``,
+    #: ``total_tokens``, ``llm_calls`` and ``tool_calls`` where the platform
+    #: could measure them, and what its Code judges recorded.
+    metrics: Dict[str, float]
+
+
+#: A metric across a run's cases: count, mean, sum, min, p50, p95 and max.
+MetricSummary = TestResultsResponseMetrics
+#: ``{"run_id": ...}`` or ``{"candidate_prefix": ...}``.
+Baseline = Union[StartTestRunRequestBaseline, StartTestRunRequestBaseline1]
 
 
 class RunResults(TypedDict):
     results: List[CaseResult]
+    #: Each metric across every case of the run that has it, by name.
+    metrics: Dict[str, MetricSummary]
+    #: Milliseconds from the first check being queued to the last check
+    #: finishing; ``None`` until a check finishes.
+    run_duration_ms: Optional[float]
 
 
 class FinishedRun(TypedDict):
@@ -469,6 +499,15 @@ class TestSuitesClient:
             f"{_segment(project_id)}/test-suites/runs/{_segment(run_id)}/results",
         )
 
+    def get_projects_test_suites_runs_by_run_id_compare(
+        self, project_id: str, run_id: str, params: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._call(
+            "GET",
+            f"{_segment(project_id)}/test-suites/runs/{_segment(run_id)}/compare",
+            params=params,
+        )
+
     def post_projects_test_suites_runs_by_run_id_score(
         self, project_id: str, run_id: str
     ) -> Dict[str, Any]:
@@ -779,6 +818,7 @@ class TestRunsFactory(ProjectScopedFactory):
         candidate_meta: Optional[Dict[str, Any]] = None,
         trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
         stored_traces: Optional[bool] = None,
+        baseline: Optional[Baseline] = None,
     ) -> StartedRun:
         """Start a run of the test suite's latest published version.
 
@@ -791,6 +831,12 @@ class TestRunsFactory(ProjectScopedFactory):
         ``metadata.trace_id``, is scored instead of running the agent, so
         there is nothing to run for the returned cases. Every published case
         needs a trace in this project.
+
+        ``baseline`` sets the run that :meth:`compare` compares this one
+        against: ``{"run_id": ...}`` names a run of the suite, and
+        ``{"candidate_prefix": "main-"}`` picks the newest fully scored run of
+        every case whose candidate starts with the prefix. A prefix no run
+        matches leaves the run without a baseline.
         """
         response = self._api.post_projects_test_suites_by_test_suite_id_runs(
             self._project,
@@ -802,6 +848,7 @@ class TestRunsFactory(ProjectScopedFactory):
                     "candidate_meta": candidate_meta,
                     "trigger": trigger,
                     "stored_traces": stored_traces,
+                    "baseline": baseline,
                 }
             ),
         )
@@ -816,6 +863,7 @@ class TestRunsFactory(ProjectScopedFactory):
         candidate: Optional[str] = None,
         candidate_meta: Optional[Dict[str, Any]] = None,
         trigger: Optional[Literal["manual", "ci", "schedule", "api"]] = None,
+        baseline: Optional[Baseline] = None,
         max_concurrency: int = 4,
         timeout_seconds: float = 900,
         on_progress: Optional[Callable[[RunStage, int, int], None]] = None,
@@ -865,6 +913,7 @@ class TestRunsFactory(ProjectScopedFactory):
             candidate=candidate,
             candidate_meta=candidate_meta,
             trigger=trigger,
+            baseline=baseline,
         )
         run_id = run["run_id"]
         environments = run.get("environments", {})
@@ -947,6 +996,33 @@ class TestRunsFactory(ProjectScopedFactory):
             ),
         )
 
+    def compare(
+        self, run_id: str, baseline_run_id: Optional[str] = None
+    ) -> TestRunComparison:
+        """Compare a run with its baseline, over the cases scored in both.
+
+        Returns the pass rate in each run, each metric's value in each run
+        with its ``delta`` and ``delta_pct``, and the ``newly_failing`` and
+        ``newly_passing`` cases. The baseline is the one the run started with
+        unless ``baseline_run_id`` names another run of the suite.
+
+        ```python
+        finished = client.test_runs.run(
+            test_suite_id, run_case, candidate=sha,
+            baseline={"candidate_prefix": "main-"},
+        )
+        comparison = client.test_runs.compare(finished["run_id"])
+        ```
+        """
+        return cast(
+            TestRunComparison,
+            self._api.get_projects_test_suites_runs_by_run_id_compare(
+                self._project,
+                run_id,
+                _without_none({"baseline_run_id": baseline_run_id}),
+            ),
+        )
+
     def score(self, run_id: str) -> Dict[str, Any]:
         """Trigger scoring of an existing run's traces with the latest published version.
 
@@ -960,6 +1036,9 @@ class TestRunsFactory(ProjectScopedFactory):
 
 __all__ = (
     "NO_MATCH",
+    "Baseline",
+    "MetricSummary",
+    "TestRunComparison",
     "CaseResult",
     "CheckResult",
     "EnvironmentDefinition",
