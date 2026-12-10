@@ -409,10 +409,13 @@ def test_env_push(
         None, help="Environments to publish; every file when none is named"
     ),
 ):
-    """Publish the test environments in .judgment/environments/.
+    """Publish the next version of each named file and write it into the file.
 
-    Creates an environment Judgment does not have, and adds a version when a
-    file's definition differs from the latest one. Versions never change.
+    Publishes every file in .judgment/environments/ when none is named. Creates
+    an environment Judgment does not have, and adds a version when a file
+    differs from the version it says. A file's base and the files that extend
+    it are published with it. Refuses a file that is behind Judgment's latest
+    and has changes. Versions never change.
     """
     from judgeval.testing import _environments
 
@@ -424,7 +427,8 @@ def test_env_push(
 @env_app.command("pull")
 def test_env_pull(
     names: list[str] = typer.Argument(
-        None, help="Environments to write; every one the project has when none is named"
+        None,
+        help="name or name@version; every environment the project has when none is named",
     ),
     force: bool = typer.Option(
         False, "--force", help="Replace files that exist, losing their local changes"
@@ -432,7 +436,8 @@ def test_env_pull(
 ):
     """Write a file in .judgment/environments/ for each of the project's test environments.
 
-    Writes the latest version of each. Replaces a file only with --force.
+    Writes the latest version of each, or the version named as name@version,
+    and records it in the file's "version". Replaces a file only with --force.
     """
     from judgeval.testing import _environments
 
@@ -447,9 +452,8 @@ def test_env_pull(
 def test_env_status():
     """Compare the files in .judgment/environments/ with the project's test environments.
 
-    Says, for each, whether the file matches the latest version, matches an
-    earlier one, differs from every version, or exists on one side only.
-    Changes nothing.
+    Says, for each, the version the file says, whether it has changes, and
+    what push would do with it. Changes nothing.
     """
     from judgeval.testing import _environments
 
