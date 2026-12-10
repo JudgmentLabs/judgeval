@@ -251,3 +251,71 @@ class TestBatchExamples:
 
     def test_empty(self):
         assert list(_batch_examples([], batch_size=10)) == []
+
+
+class TestDatasetJsonImportExport:
+    def test_save_as_json_encodes_date_uuid_and_nonfinite(self, tmp_path):
+        import datetime
+        from uuid import UUID
+
+        from judgeval.utils.serialize import load_json_strict
+
+        uid = UUID("12345678-1234-5678-1234-567812345678")
+        ds = Dataset(
+            name="export-ds",
+            project_id="proj-1",
+            project_name="proj",
+            examples=[
+                Example.create(
+                    observed_on=datetime.date(2026, 12, 10),
+                    request_id=uid,
+                    score=float("nan"),
+                )
+            ],
+        )
+        ds.save_as("json", str(tmp_path), save_name="out")
+        parsed = load_json_strict((tmp_path / "out.json").read_text(encoding="utf-8"))
+        assert len(parsed["examples"]) == 1
+        exported = parsed["examples"][0]
+        assert exported["observed_on"] == "2026-12-10"
+        assert exported["request_id"] == str(uid)
+        assert exported["score"] is None
+
+    def test_save_as_json_preserves_existing_file_on_serialization_error(
+        self, tmp_path
+    ):
+        target = tmp_path / "out.json"
+        original = '{"examples": [{"ok": true}]}'
+        target.write_text(original, encoding="utf-8")
+
+        ds = Dataset(
+            name="export-ds",
+            project_id="proj-1",
+            project_name="proj",
+            examples=[Example.create(bad=object())],
+        )
+        with pytest.raises(TypeError):
+            ds.save_as("json", str(tmp_path), save_name="out")
+
+        assert target.read_text(encoding="utf-8") == original
+
+    @pytest.mark.parametrize("bad_token", ["NaN", "Infinity", "1e309"])
+    def test_add_from_json_rejects_nonfinite_before_uploading(
+        self, tmp_path, bad_token
+    ):
+        client = MagicMock()
+        ds = Dataset(
+            name="import-ds",
+            project_id="proj-1",
+            project_name="proj",
+            client=client,
+        )
+        rows = [f'{{"idx": {i}}}' for i in range(100)]
+        rows.append(f'{{"idx": 100, "score": {bad_token}}}')
+        json_file = tmp_path / "bad.json"
+        json_file.write_text("[" + ",".join(rows) + "]", encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            ds.add_from_json(str(json_file))
+
+        client.post_projects_datasets_by_dataset_identifier_examples.assert_not_called()

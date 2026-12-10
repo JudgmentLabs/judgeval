@@ -1,10 +1,10 @@
 import time
 import os
+import json
 import random
 import string
 
 import pytest
-import orjson
 from openai import OpenAI, AsyncOpenAI
 from anthropic import Anthropic, AsyncAnthropic
 from google import genai
@@ -196,7 +196,7 @@ def retrieve_llm_cost_helper(trace_id):
     for span in trace_spans:
         span_attrs = span.get("span_attributes", {})
         if isinstance(span_attrs, str):
-            span_attrs = orjson.loads(span_attrs)
+            span_attrs = json.loads(span_attrs)
         llm_cost = float(span_attrs.get("judgment.usage.total_cost_usd", 0))
         total_llm_cost += llm_cost
 
@@ -213,7 +213,7 @@ def retrieve_streaming_trace_helper(trace_id):
     for span in trace_spans:
         span_attrs = span.get("span_attributes", {})
         if isinstance(span_attrs, str):
-            span_attrs = orjson.loads(span_attrs)
+            span_attrs = json.loads(span_attrs)
 
         if span_attrs.get("judgment.span_kind") == "llm":
             llm_span = span
@@ -224,7 +224,7 @@ def retrieve_streaming_trace_helper(trace_id):
 
     span_attributes = llm_span.get("span_attributes", {})
     if isinstance(span_attributes, str):
-        span_attributes = orjson.loads(span_attributes)
+        span_attributes = json.loads(span_attributes)
 
     completion = span_attributes.get("judgment.output")
     if not completion:

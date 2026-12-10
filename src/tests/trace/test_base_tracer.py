@@ -125,6 +125,33 @@ class TestAttributes:
         recorded = span.attributes[AttributeKeys.JUDGMENT_CONVERSATION_OBSERVATION]
         assert json.loads(recorded) == observation
 
+    def test_set_conversation_observation_normalizes_nonfinite(
+        self, tracer, collecting_exporter
+    ):
+        from judgeval.utils.serialize import load_json_strict
+
+        observation: ConversationObservation = {
+            "model": "my-model",
+            "input": [],
+            "output": [
+                {
+                    "type": "tool_call",
+                    "name": "stats",
+                    "arguments": {"mean": float("nan"), "max": float("inf")},
+                }
+            ],
+        }
+        with BaseTracer.start_as_current_span("model-call-nonfinite"):
+            BaseTracer.set_conversation_observation(observation)
+        span = next(
+            s for s in collecting_exporter.spans if s.name == "model-call-nonfinite"
+        )
+        recorded = span.attributes[AttributeKeys.JUDGMENT_CONVERSATION_OBSERVATION]
+        assert load_json_strict(recorded)["output"][0]["arguments"] == {
+            "mean": None,
+            "max": None,
+        }
+
 
 class TestContextPropagation:
     def test_set_customer_id_on_span(self, tracer, collecting_exporter):

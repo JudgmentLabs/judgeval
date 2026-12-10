@@ -23,7 +23,6 @@ from typing import (
 )
 from uuid import uuid4
 
-import orjson
 from typing_extensions import deprecated
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import (
@@ -37,7 +36,7 @@ from judgeval.internal.api.models import ConversationObservation
 from judgeval.judgment_attribute_keys import AttributeKeys, InternalAttributeKeys
 from judgeval.utils.decorators.debug_time import debug_time
 from judgeval.utils.decorators.dont_throw import dont_throw
-from judgeval.utils.serialize import serialize_attribute, safe_serialize
+from judgeval.utils.serialize import dump_json, serialize_attribute, safe_serialize
 from judgeval.constants import JUDGEVAL_TRACER_INSTRUMENTING_MODULE_NAME
 from judgeval.trace.judgment_tracer_provider import JudgmentTracerProvider
 from judgeval.trace.internal import (
@@ -1180,7 +1179,7 @@ class BaseTracer(ABC):
             return
         current_span.set_attribute(
             AttributeKeys.JUDGMENT_CONVERSATION_OBSERVATION,
-            orjson.dumps(observation).decode(),
+            dump_json(observation),
         )
 
     # ------------------------------------------------------------------ #
