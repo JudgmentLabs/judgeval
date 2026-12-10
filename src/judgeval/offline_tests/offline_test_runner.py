@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, cast
 
-import orjson
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
@@ -98,10 +98,10 @@ def _parse_reason(raw: Any) -> Dict[str, Any]:
         return raw
     if isinstance(raw, str):
         try:
-            parsed = orjson.loads(raw)
+            parsed = json.loads(raw)
             if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
                 return parsed
-        except orjson.JSONDecodeError:
+        except json.JSONDecodeError:
             pass
         return {"text": raw}
     return {"text": ""}

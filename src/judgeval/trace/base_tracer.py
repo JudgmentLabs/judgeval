@@ -23,7 +23,6 @@ from typing import (
 )
 from uuid import uuid4
 
-import orjson
 from typing_extensions import deprecated
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import (
@@ -1180,7 +1179,7 @@ class BaseTracer(ABC):
             return
         current_span.set_attribute(
             AttributeKeys.JUDGMENT_CONVERSATION_OBSERVATION,
-            orjson.dumps(observation).decode(),
+            json.dumps(observation, separators=(",", ":"), ensure_ascii=False),
         )
 
     # ------------------------------------------------------------------ #

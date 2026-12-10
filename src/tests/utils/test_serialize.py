@@ -268,14 +268,14 @@ def test_dump_other_falls_back_to_str_when_repr_raises():
     assert _dump_other(obj=BadRepr()) == "str_fallback"
 
 
-def test_safe_serialize_falls_back_to_repr_on_orjson_failure():
+def test_safe_serialize_falls_back_to_repr_on_json_failure():
     from unittest.mock import patch
 
     class Obj:
         def __repr__(self):
             return "Obj()"
 
-    with patch("judgeval.utils.serialize.orjson.dumps", side_effect=Exception("fail")):
+    with patch("judgeval.utils.serialize.json.dumps", side_effect=Exception("fail")):
         result = safe_serialize(Obj())
     assert result == "Obj()"
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime
-import orjson
+import json
 import os
 import yaml
 from dataclasses import dataclass, field
@@ -239,7 +239,7 @@ class Dataset:
             ```
         """
         with open(file_path, "rb") as file:
-            data = orjson.loads(file.read())
+            data = json.loads(file.read())
         examples = []
         for e in data:
             if isinstance(e, dict):
@@ -412,11 +412,12 @@ class Dataset:
         examples_data = [e.to_dict() for e in self.examples] if self.examples else []
 
         if file_type == "json":
-            with open(complete_path, "wb") as file:
-                file.write(
-                    orjson.dumps(
-                        {"examples": examples_data}, option=orjson.OPT_INDENT_2
-                    )
+            with open(complete_path, "w", encoding="utf-8") as file:
+                json.dump(
+                    {"examples": examples_data},
+                    file,
+                    indent=2,
+                    ensure_ascii=False,
                 )
         elif file_type == "yaml":
             with open(complete_path, "w") as file:

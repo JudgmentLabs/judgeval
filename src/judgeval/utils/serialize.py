@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import json
 from collections import defaultdict, deque
 from decimal import Decimal
 from enum import Enum
@@ -24,8 +25,6 @@ from typing import (
     Union,
 )
 from uuid import UUID
-
-import orjson
 
 try:
     from pydantic import BaseModel
@@ -267,7 +266,7 @@ encoders_by_class_tuples = generate_encoders_by_class_tuples(ENCODERS_BY_TYPE)
 
 def safe_serialize(obj: Any) -> str:
     try:
-        return orjson.dumps(json_encoder(obj), option=orjson.OPT_NON_STR_KEYS).decode()
+        return json.dumps(json_encoder(obj), separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
         judgeval_logger.warning(f"Error serializing object: {e}")
         return repr(obj)
