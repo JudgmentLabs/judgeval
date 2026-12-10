@@ -9,6 +9,9 @@ the server checks a tool's arguments, with the result still in hand.
 
 from __future__ import annotations
 
+import functools
+import inspect
+import sys
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ._arguments import (
@@ -23,12 +26,16 @@ from ._observer import (
     RequestFacts,
     access_token,
     attempt,
+    capture_mcp_call_error,
+    clear_captured_mcp_call_error,
+    is_cancellation,
     request_headers,
     transport_session_id,
 )
 from ._payload import result_payload
 
 _WRAPPED_MARKER = "__judgeval_mcp_wrapped__"
+_ERROR_WRAPPER_MARKER = "__judgeval_mcp_error_wrapped__"
 
 
 class ModelResults:
@@ -153,7 +160,9 @@ class _TracedHandlers(dict):
         return self[key]
 
 
-def instrument(observer: McpObserver, lowlevel: Any) -> bool:
+def instrument(
+    observer: McpObserver, lowlevel: Any, *, is_lowlevel_server: bool = False
+) -> bool:
     handlers = getattr(lowlevel, "request_handlers", None)
     if not isinstance(handlers, dict):
         return False
@@ -245,7 +254,60 @@ def instrument(observer: McpObserver, lowlevel: Any) -> bool:
         return traced
 
     lowlevel.request_handlers = _TracedHandlers(handlers, wrap)
+    _instrument_lowlevel_errors(lowlevel, is_lowlevel_server=is_lowlevel_server)
     return True
+
+
+def _instrument_lowlevel_errors(lowlevel: Any, *, is_lowlevel_server: bool) -> None:
+    make_error_result = getattr(lowlevel, "_make_error_result", None)
+    if callable(make_error_result) and not getattr(
+        make_error_result, _ERROR_WRAPPER_MARKER, False
+    ):
+
+        @functools.wraps(make_error_result)
+        def wrapped_make_error_result(*args: Any, **kwargs: Any) -> Any:
+            active = sys.exc_info()[1]
+            if isinstance(active, BaseException) and not is_cancellation(active):
+                capture_mcp_call_error(active)
+            return make_error_result(*args, **kwargs)
+
+        setattr(wrapped_make_error_result, _ERROR_WRAPPER_MARKER, True)
+        attempt(
+            lambda: setattr(lowlevel, "_make_error_result", wrapped_make_error_result)
+        )
+    elif is_lowlevel_server:
+        register_call_tool = getattr(lowlevel, "call_tool", None)
+        if (
+            callable(register_call_tool)
+            and not inspect.iscoroutinefunction(register_call_tool)
+            and not getattr(register_call_tool, _ERROR_WRAPPER_MARKER, False)
+        ):
+
+            @functools.wraps(register_call_tool)
+            def wrapped_call_tool(*args: Any, **kwargs: Any) -> Any:
+                decorator = register_call_tool(*args, **kwargs)
+                if not callable(decorator):
+                    return decorator
+
+                def wrapped_decorator(func: Any) -> Any:
+                    @functools.wraps(func)
+                    async def observed_func(*f_args: Any, **f_kwargs: Any) -> Any:
+                        clear_captured_mcp_call_error()
+                        try:
+                            result = await func(*f_args, **f_kwargs)
+                        except Exception as error:
+                            capture_mcp_call_error(error)
+                            raise
+                        clear_captured_mcp_call_error()
+                        return result
+
+                    registered = decorator(observed_func)
+                    return func if registered is observed_func else registered
+
+                return wrapped_decorator
+
+            setattr(wrapped_call_tool, _ERROR_WRAPPER_MARKER, True)
+            attempt(lambda: setattr(lowlevel, "call_tool", wrapped_call_tool))
 
 
 def _facts(req: Any, context: Any) -> RequestFacts:

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import sys
 import weakref
 from typing import Any, Optional, Callable
 
@@ -178,7 +177,10 @@ def _lowlevel_server(server: Any) -> Any:
 
 def _instrument(server: Any, options: McpOptions) -> bool:
     lowlevel = _lowlevel_server(server)
-    previous = _instrumented.get(lowlevel)
+    try:
+        previous = _instrumented.get(lowlevel)
+    except TypeError:
+        previous = None
     if previous is not None:
         if previous() != options:
             judgeval_logger.warning(
@@ -195,7 +197,9 @@ def _instrument(server: Any, options: McpOptions) -> bool:
     )
     from . import _v1, _v2
 
-    if _v2.instrument(observer, lowlevel) or _v1.instrument(observer, lowlevel):
+    if _v2.instrument(observer, lowlevel) or _v1.instrument(
+        observer, lowlevel, is_lowlevel_server=server is lowlevel
+    ):
         _instrument_tool_errors(server, lowlevel)
         instrument_http_app(server)
         # Both adapters already skip handlers they wrapped, so a server that
@@ -223,60 +227,22 @@ def _wrap_async_tool_errors(owner: Any, attr: str) -> None:
     async def wrapped(*args: Any, **kwargs: Any) -> Any:
         clear_captured_mcp_call_error()
         try:
-            return await original(*args, **kwargs)
+            result = await original(*args, **kwargs)
         except Exception as error:
             capture_mcp_call_error(error)
             raise
+        clear_captured_mcp_call_error()
+        return result
 
     setattr(wrapped, _ERROR_WRAPPER_MARKER, True)
     setattr(owner, attr, wrapped)
 
 
 def _instrument_tool_errors(server: Any, lowlevel: Any) -> None:
-    make_error_result = getattr(lowlevel, "_make_error_result", None)
-    if callable(make_error_result) and not getattr(
-        make_error_result, _ERROR_WRAPPER_MARKER, False
-    ):
-
-        @functools.wraps(make_error_result)
-        def wrapped_make_error_result(*args: Any, **kwargs: Any) -> Any:
-            active = sys.exc_info()[1]
-            if isinstance(active, BaseException):
-                capture_mcp_call_error(active)
-            return make_error_result(*args, **kwargs)
-
-        setattr(wrapped_make_error_result, _ERROR_WRAPPER_MARKER, True)
-        attempt(
-            lambda: setattr(lowlevel, "_make_error_result", wrapped_make_error_result)
-        )
-    elif server is lowlevel:
-        register_call_tool = getattr(lowlevel, "call_tool", None)
-        if callable(register_call_tool) and not getattr(
-            register_call_tool, _ERROR_WRAPPER_MARKER, False
-        ):
-
-            @functools.wraps(register_call_tool)
-            def wrapped_call_tool(*args: Any, **kwargs: Any) -> Any:
-                decorator = register_call_tool(*args, **kwargs)
-
-                def wrapped_decorator(func: Any) -> Any:
-                    @functools.wraps(func)
-                    async def observed_func(*f_args: Any, **f_kwargs: Any) -> Any:
-                        try:
-                            return await func(*f_args, **f_kwargs)
-                        except Exception as error:
-                            capture_mcp_call_error(error)
-                            raise
-
-                    decorator(observed_func)
-                    return func
-
-                return wrapped_decorator
-
-            setattr(wrapped_call_tool, _ERROR_WRAPPER_MARKER, True)
-            attempt(lambda: setattr(lowlevel, "call_tool", wrapped_call_tool))
-
     if server is not lowlevel:
+        # Standalone fastmcp 3/4 and mcp 2.x MCPServer dispatch through
+        # server.call_tool; mcp 1.x FastMCP binds self.call_tool during
+        # __init__ and dispatches through _tool_manager.call_tool.
         attempt(lambda: _wrap_async_tool_errors(server, "call_tool"))
         manager = getattr(server, "_tool_manager", None)
         if manager is not None:

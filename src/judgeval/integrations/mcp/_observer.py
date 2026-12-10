@@ -107,10 +107,13 @@ _GENERIC_ERROR_NAMES = frozenset(
 # Framework wrapper exceptions whose `__cause__` carries the underlying failure.
 _WRAPPER_ERROR_NAMES = frozenset({"ToolError", "UnexpectedToolError", "_ToolBodyError"})
 _OUTPUT_CONVERSION_FRAMES = (
-    ("/mcp/server/mcpserver/utilities/func_metadata.py", "convert_result"),
-    ("/mcp/server/fastmcp/utilities/func_metadata.py", "convert_result"),
-    ("/fastmcp/tools/base.py", "convert_result"),
-    ("/fastmcp/tools/tool.py", "__init__"),
+    ("/mcp/server/mcpserver/utilities/func_metadata.py", "convert_result", None),
+    ("/mcp/server/fastmcp/utilities/func_metadata.py", "convert_result", None),
+    ("/fastmcp/tools/base.py", "convert_result", None),
+    ("/fastmcp/tools/tool.py", "__init__", "ToolResult"),
+)
+_OUTPUT_VALIDATION_ERROR_NAMES = frozenset(
+    {"ValidationError", "TypeError", "ValueError"}
 )
 
 
@@ -1233,15 +1236,22 @@ def _exception_type_name(error: BaseException) -> str:
 
 
 def _is_output_validation_error(error: Optional[BaseException]) -> bool:
-    if error is None or error.__traceback__ is None:
+    if (
+        error is None
+        or error.__traceback__ is None
+        or type(error).__name__ not in _OUTPUT_VALIDATION_ERROR_NAMES
+    ):
         return False
-    for frame in traceback.extract_tb(error.__traceback__):
-        path = frame.filename.replace("\\", "/")
-        if any(
-            frame.name == fn and path.endswith(module)
-            for module, fn in _OUTPUT_CONVERSION_FRAMES
-        ):
-            return True
+    for frame, _ in traceback.walk_tb(error.__traceback__):
+        code = frame.f_code
+        path = code.co_filename.replace("\\", "/")
+        for module, fn, owner_type in _OUTPUT_CONVERSION_FRAMES:
+            if code.co_name == fn and path.endswith(module):
+                if (
+                    owner_type is None
+                    or type(frame.f_locals.get("self")).__name__ == owner_type
+                ):
+                    return True
     return False
 
 

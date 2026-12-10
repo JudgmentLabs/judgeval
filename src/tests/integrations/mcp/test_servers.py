@@ -601,20 +601,27 @@ async def test_real_server_redacts_captured_exception_messages_and_tracebacks(
         capture_error_messages=True,
         redact=lambda text: text.replace(secret, "[redacted]"),
     )
+    captures_raised = style != "mcp1-lowlevel" or hasattr(
+        orders.lowlevel, "_make_error_result"
+    )
+    modes = ["marked", "raise"] if captures_raised else ["marked"]
     async with connect(orders) as client:
-        await client.call("fail_tool", {"mode": "marked"})
+        for mode in modes:
+            await client.call("fail_tool", {"mode": mode})
     tracer.force_flush()
-    span = next(
+    spans = [
         s
         for s in collecting_exporter.spans
         if s.attributes.get("mcp.method.name") == "tools/call"
-    )
-    event = next(e for e in span.events if e.name == "exception")
-    assert span.attributes["judgment.mcp.error_type"] == "OrderLookupError"
-    assert "[redacted]" in str(event.attributes.get("exception.message", ""))
-    assert secret not in str(event.attributes.get("exception.message", ""))
-    assert secret not in str(event.attributes.get("exception.stacktrace", ""))
-    assert "Traceback" in str(event.attributes.get("exception.stacktrace", ""))
+    ]
+    assert len(spans) == len(modes)
+    for span in spans:
+        event = next(e for e in span.events if e.name == "exception")
+        assert span.attributes["judgment.mcp.error_type"] == "OrderLookupError"
+        assert "[redacted]" in str(event.attributes.get("exception.message", ""))
+        assert secret not in str(event.attributes.get("exception.message", ""))
+        assert secret not in str(event.attributes.get("exception.stacktrace", ""))
+        assert "Traceback" in str(event.attributes.get("exception.stacktrace", ""))
 
 
 @pytest.mark.asyncio
@@ -751,3 +758,114 @@ async def test_fastmcp_retry_middleware_recovery_and_latest_error(
     assert exhausted_span.attributes["error.type"] == "PermanentFailureError"
     event = next(e for e in exhausted_span.events if e.name == "exception")
     assert event.attributes["exception.type"].endswith("PermanentFailureError")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_real_server_late_registered_tool_and_double_instrumentation(
+    style, tracer, collecting_exporter
+):
+    if style in LOW_LEVEL:
+        pytest.skip("high-level tool registration after instrument_mcp_server")
+    if style == "mcp1-fastmcp":
+        from mcp.server.fastmcp import FastMCP
+    elif style == "mcp2-mcpserver":
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    else:
+        from fastmcp import FastMCP
+
+    secret = "secret-late-tool-999"
+
+    class LateToolError(RuntimeError):
+        pass
+
+    server = FastMCP("orders")
+    instrument_mcp_server(server)
+    # Second call must be idempotent and not double-wrap error hooks.
+    instrument_mcp_server(server)
+
+    @server.tool()
+    def late_fail() -> str:
+        raise LateToolError(f"late {secret}")
+
+    orders = Orders(server, style)
+    async with connect(orders) as client:
+        await client.call("late_fail", {})
+    tracer.force_flush()
+
+    span = next(
+        s
+        for s in collecting_exporter.spans
+        if s.attributes.get("mcp.method.name") == "tools/call"
+    )
+    event = next(e for e in span.events if e.name == "exception")
+    assert span.attributes["judgment.mcp.error_type"] == "LateToolError"
+    assert event.attributes["exception.type"].endswith("LateToolError")
+    assert "exception.message" not in event.attributes
+    assert secret not in str(event.attributes.get("exception.stacktrace", ""))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", styles())
+async def test_real_server_is_error_result_and_nested_caught_call_tool(
+    style, tracer, collecting_exporter
+):
+    if style in LOW_LEVEL:
+        pytest.skip("high-level CallToolResult return test")
+    if style == "mcp1-fastmcp":
+        from mcp.server.fastmcp import FastMCP
+        from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+
+        if not hasattr(FuncMetadata, "convert_result"):
+            pytest.skip("mcp 1.6 FastMCP does not pass through CallToolResult returns")
+    elif style == "mcp2-mcpserver":
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    else:
+        from fastmcp import FastMCP
+
+        if not hasattr(FastMCP, "call_tool"):
+            pytest.skip("FastMCP 2.x does not pass through CallToolResult returns")
+    from mcp.types import CallToolResult, TextContent
+
+    secret = "secret-is-error-321"
+
+    class HelperError(RuntimeError):
+        pass
+
+    server = FastMCP("orders")
+
+    @server.tool()
+    def helper_fail() -> str:
+        raise HelperError(f"helper {secret}")
+
+    @server.tool()
+    async def outer_returns_is_error() -> CallToolResult:
+        try:
+            await server.call_tool("helper_fail", {})
+        except Exception:
+            pass
+        return CallToolResult(
+            isError=True,
+            content=[TextContent(type="text", text=f"business fail {secret}")],
+        )
+
+    orders = Orders(server, style)
+    instrument_mcp_server(orders.server)
+    async with connect(orders) as client:
+        response = await client.call("outer_returns_is_error", {})
+    if not response.is_error:
+        pytest.skip(
+            "This server version serializes CallToolResult returns without isError"
+        )
+    tracer.force_flush()
+
+    span = next(
+        s
+        for s in collecting_exporter.spans
+        if s.attributes.get("mcp.method.name") == "tools/call"
+        and s.attributes.get("judgment.mcp.tool_name") == "outer_returns_is_error"
+    )
+    event = next(e for e in span.events if e.name == "exception")
+    assert span.attributes["judgment.mcp.outcome"] == "error"
+    assert span.attributes["judgment.mcp.error_type"] == "tool_error"
+    assert dict(event.attributes) == {"exception.type": "tool_error"}
