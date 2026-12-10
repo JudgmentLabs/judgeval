@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import os
 import yaml
 from dataclasses import dataclass, field
@@ -20,6 +19,7 @@ from judgeval.data.example import Example
 from judgeval.exceptions import JudgmentAPIError, map_judgment_api_error
 from judgeval.internal.api import JudgmentSyncClient
 from judgeval.logger import judgeval_logger
+from judgeval.utils.serialize import dump_json, load_json_strict
 
 
 def _batch_examples(
@@ -239,7 +239,7 @@ class Dataset:
             ```
         """
         with open(file_path, "rb") as file:
-            data = json.loads(file.read())
+            data = load_json_strict(file.read())
         examples = []
         for e in data:
             if isinstance(e, dict):
@@ -412,13 +412,9 @@ class Dataset:
         examples_data = [e.to_dict() for e in self.examples] if self.examples else []
 
         if file_type == "json":
+            serialized = dump_json({"examples": examples_data}, indent=2)
             with open(complete_path, "w", encoding="utf-8") as file:
-                json.dump(
-                    {"examples": examples_data},
-                    file,
-                    indent=2,
-                    ensure_ascii=False,
-                )
+                file.write(serialized)
         elif file_type == "yaml":
             with open(complete_path, "w") as file:
                 yaml.dump({"examples": examples_data}, file, default_flow_style=False)

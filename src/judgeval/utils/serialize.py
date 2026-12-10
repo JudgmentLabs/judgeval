@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import math
 from collections import defaultdict, deque
 from decimal import Decimal
 from enum import Enum
@@ -88,14 +89,16 @@ def json_encoder(
 
     # Enums
     if isinstance(obj, Enum):
-        return obj.value
+        return json_encoder(obj.value)
 
     # Paths
     if isinstance(obj, PurePath):
         return str(obj)
 
     # Scalars
-    if isinstance(obj, (str, int, float, type(None))):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, (str, int, type(None))):
         return obj
 
     # Dictionaries
@@ -208,7 +211,7 @@ def iso_format(o: Union[datetime.date, datetime.time]) -> str:
     return o.isoformat()
 
 
-def decimal_encoder(dec_value: Decimal) -> Union[int, float]:
+def decimal_encoder(dec_value: Decimal) -> Optional[Union[int, float]]:
     """
     Encodes a Decimal as int of there's no exponent, otherwise float
 
@@ -222,6 +225,8 @@ def decimal_encoder(dec_value: Decimal) -> Union[int, float]:
     >>> decimal_encoder(Decimal("1"))
     1
     """
+    if not dec_value.is_finite():
+        return None
     if dec_value.as_tuple().exponent >= 0:  # type: ignore[operator]
         return int(dec_value)
     else:
@@ -264,9 +269,64 @@ def generate_encoders_by_class_tuples(
 encoders_by_class_tuples = generate_encoders_by_class_tuples(ENCODERS_BY_TYPE)
 
 
+def _normalize_strict_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, (str, int, type(None))):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _normalize_strict_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_normalize_strict_json(item) for item in obj]
+    if isinstance(obj, Enum):
+        return _normalize_strict_json(obj.value)
+    if isinstance(obj, (datetime.datetime, datetime.date, datetime.time)):
+        return obj.isoformat()
+    if isinstance(obj, UUID):
+        return str(obj)
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return _normalize_strict_json(dataclasses.asdict(obj))
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def dump_json(obj: Any, *, indent: Optional[int] = None) -> str:
+    normalized = _normalize_strict_json(obj)
+    if indent is not None:
+        return json.dumps(
+            normalized, indent=indent, ensure_ascii=False, allow_nan=False
+        )
+    return json.dumps(
+        normalized, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"Non-finite float value in JSON: {value}")
+    return parsed
+
+
+def load_json_strict(raw: Union[bytes, bytearray, str]) -> Any:
+    return json.loads(
+        raw,
+        parse_constant=_reject_json_constant,
+        parse_float=_parse_finite_float,
+    )
+
+
 def safe_serialize(obj: Any) -> str:
     try:
-        return json.dumps(json_encoder(obj), separators=(",", ":"), ensure_ascii=False)
+        return json.dumps(
+            json_encoder(obj),
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
     except Exception as e:
         judgeval_logger.warning(f"Error serializing object: {e}")
         return repr(obj)
