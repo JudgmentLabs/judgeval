@@ -646,13 +646,45 @@ async def test_transport_session_survives_failed_outcome_detection(
     ) == (True, "transport-session", "transport", "error", "ERROR")
 
 
+class _UnexpectedToolError(Exception):
+    pass
+
+
+_UnexpectedToolError.__name__ = "UnexpectedToolError"
+
+
+class _ValidationError(Exception):
+    pass
+
+
+_ValidationError.__name__ = "ValidationError"
+
+
 @pytest.mark.parametrize(
     "error, message, expected",
     [
         (None, "Unknown tool: nope", "unknown_tool"),
         (None, "Tool nope disabled", "tool_disabled"),
+        (None, "Tool nope is disabled", "tool_disabled"),
+        (McpError(-32602), "Output validation error: x", "invalid_output"),
+        (
+            _ValidationError("bad output"),
+            "Output validation error: x",
+            "invalid_output",
+        ),
         (McpError(-32602), "bad params", "invalid_input"),
         (None, "Input validation error: x", "invalid_input"),
+        (None, "Invalid arguments for tool add: too many", "invalid_input"),
+        (
+            _ValidationError("1 validation error for Out"),
+            "Error executing tool add",
+            "ValidationError",
+        ),
+        (
+            _UnexpectedToolError("Error executing tool add"),
+            "Error executing tool add",
+            "tool_error",
+        ),
         (None, '{"error":"rate_limited"}', "rate_limited"),
         (None, '{"error":"tok_1234"}', "tool_error"),
         (None, "Order not found", "tool_error"),
@@ -707,3 +739,291 @@ def test_transport_facts_omit_credentials_and_normalize_headers():
         "transport-1",
         "https://host/tool",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options, expected_message, expect_secret_in_stack",
+    [
+        (McpOptions(), None, False),
+        (McpOptions(capture_error_messages=True), "secret-token-xyz", True),
+        (
+            McpOptions(capture_error_messages=True, redact=lambda _: "[redacted]"),
+            "[redacted]",
+            False,
+        ),
+        (
+            McpOptions(capture_error_messages=True, redact=failing_redactor),
+            None,
+            False,
+        ),
+    ],
+)
+async def test_exception_event_respects_capture_and_redaction(
+    tracer, collecting_exporter, options, expected_message, expect_secret_in_stack
+):
+    secret = "secret-token-xyz"
+    observer = McpObserver(options, server_name="orders", server_version="1")
+
+    async def fail(_arguments):
+        raise TimeoutError("secret-token-xyz")
+
+    with pytest.raises(TimeoutError):
+        await observer.observe(
+            RequestFacts(
+                "tools/call",
+                {"name": "lookup", "arguments": {}},
+                None,
+                None,
+                {},
+                {},
+                None,
+                None,
+                None,
+            ),
+            fail,
+            WireResults(),
+            None,
+        )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    events = [event for event in span.events if event.name == "exception"]
+    assert len(events) == 1
+    attrs = events[0].attributes
+    stack = attrs.get("exception.stacktrace")
+    assert attrs["exception.type"] == "TimeoutError"
+    assert attrs.get("exception.message") == expected_message
+    assert isinstance(stack, str) and "Traceback" in stack
+    assert (secret in stack) is expect_secret_in_stack
+
+
+@pytest.mark.asyncio
+async def test_tool_error_result_without_exception_emits_exception_event_without_stack(
+    tracer, collecting_exporter
+):
+    secret = "secret-token-xyz"
+    observer = McpObserver(McpOptions(), server_name="orders", server_version="1")
+
+    async def return_error(_arguments):
+        return {"isError": True, "content": [{"type": "text", "text": secret}]}
+
+    await observer.observe(
+        RequestFacts(
+            "tools/call",
+            {"name": "lookup", "arguments": {}},
+            None,
+            None,
+            {},
+            {},
+            None,
+            None,
+            None,
+        ),
+        return_error,
+        WireResults(),
+        None,
+    )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    events = [event for event in span.events if event.name == "exception"]
+    assert len(events) == 1
+    assert dict(events[0].attributes) == {"exception.type": "tool_error"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_call_does_not_emit_exception_event(
+    tracer, collecting_exporter
+):
+    observer = McpObserver(McpOptions(), server_name="orders", server_version="1")
+
+    async def cancelled(_arguments):
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await observer.observe(
+            RequestFacts(
+                "tools/call",
+                {"name": "lookup", "arguments": {}},
+                None,
+                None,
+                {},
+                {},
+                None,
+                None,
+                None,
+            ),
+            cancelled,
+            WireResults(),
+            None,
+        )
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    assert span.attributes["judgment.mcp.outcome"] == "cancelled"
+    assert [event for event in span.events if event.name == "exception"] == []
+
+
+@pytest.mark.asyncio
+async def test_chained_exception_cause_secrets_do_not_leak_in_sanitized_stacktrace(
+    tracer, collecting_exporter
+):
+    secret = "secret-chained-cause-777"
+
+    class InnerError(RuntimeError):
+        pass
+
+    class OuterError(RuntimeError):
+        pass
+
+    for capture, redact in [
+        (False, None),
+        (True, lambda text: text.replace(secret, "[redacted]")),
+    ]:
+        collecting_exporter.spans.clear()
+        observer = McpObserver(
+            McpOptions(capture_error_messages=capture, redact=redact),
+            server_name="orders",
+            server_version="1",
+        )
+
+        async def fail(_arguments):
+            try:
+                raise InnerError(f"inner {secret}")
+            except InnerError as inner:
+                raise OuterError(f"outer {secret}") from inner
+
+        with pytest.raises(OuterError):
+            await observer.observe(
+                RequestFacts(
+                    "tools/call",
+                    {"name": "lookup", "arguments": {}},
+                    None,
+                    None,
+                    {},
+                    {},
+                    None,
+                    None,
+                    None,
+                ),
+                fail,
+                WireResults(),
+                None,
+            )
+        tracer.force_flush()
+        span = collecting_exporter.spans[-1]
+        event = next(e for e in span.events if e.name == "exception")
+        stack = str(event.attributes.get("exception.stacktrace", ""))
+        assert secret not in stack
+        assert secret not in str(event.attributes.get("exception.message", ""))
+        assert "Traceback" in stack
+
+
+@pytest.mark.asyncio
+async def test_v1_lowlevel_call_tool_decorator_fallback_and_non_weakref_idempotency(
+    tracer, collecting_exporter
+):
+    server_module = pytest.importorskip("mcp.server.lowlevel.server")
+    if getattr(server_module, "request_ctx", None) is None:
+        pytest.skip("mcp 1.x low-level server only")
+    from judgeval.integrations.mcp import instrument_mcp_server
+
+    secret = "secret-lowlevel-fallback-888"
+
+    class FallbackError(RuntimeError):
+        pass
+
+    class FakeReq:
+        method = "tools/call"
+
+        def __init__(self, name: str):
+            self.params = type(
+                "Params",
+                (),
+                {
+                    "name": name,
+                    "arguments": {},
+                    "model_dump": lambda _self, **_kw: {"name": name, "arguments": {}},
+                    "model_copy": lambda _self, **_kw: _self,
+                },
+            )()
+
+        def model_copy(self, **_kw):
+            return self
+
+    class CallToolRequestKey:
+        pass
+
+    class NonWeakrefLowLevel:
+        __slots__ = ("name", "version", "request_handlers", "call_tool", "_handler")
+
+        def __init__(self):
+            self.name = "fake-v1"
+            self.version = "1"
+            self._handler = None
+            self.request_handlers = {}
+
+            def register_call_tool():
+                def decorator(func):
+                    self._handler = func
+
+                    async def dispatch(req):
+                        try:
+                            return await func(req.params.name, req.params.arguments)
+                        except Exception as exc:
+                            return type(
+                                "ServerResult",
+                                (),
+                                {
+                                    "root": type(
+                                        "CallToolResult",
+                                        (),
+                                        {
+                                            "isError": True,
+                                            "content": [
+                                                type("Text", (), {"text": str(exc)})()
+                                            ],
+                                            "structuredContent": None,
+                                        },
+                                    )()
+                                },
+                            )()
+
+                    self.request_handlers[CallToolRequestKey] = dispatch
+                    return func
+
+                return decorator
+
+            self.call_tool = register_call_tool
+
+    server = NonWeakrefLowLevel()
+    assert instrument_mcp_server(server, inject_agent_arguments=False) is True
+    # Second call on non-weakrefable server must not double-wrap call_tool.
+    first_call_tool = server.call_tool
+    assert instrument_mcp_server(server, inject_agent_arguments=False) is True
+    assert server.call_tool is first_call_tool
+
+    @server.call_tool()
+    async def handle_call(_name, _args):
+        raise FallbackError(f"boom {secret}")
+
+    # Returned function is the original, not the wrapper.
+    assert handle_call.__name__ == "handle_call"
+
+    await server.request_handlers[CallToolRequestKey](FakeReq("fail_op"))
+    tracer.force_flush()
+    span = collecting_exporter.spans[-1]
+    event = next(e for e in span.events if e.name == "exception")
+    assert span.attributes["judgment.mcp.error_type"] == "FallbackError"
+    assert event.attributes["exception.type"].endswith("FallbackError")
+    assert secret not in str(event.attributes.get("exception.stacktrace", ""))
+
+
+def test_output_validation_helper_ignores_domain_errors():
+    from judgeval.integrations.mcp._observer import _is_output_validation_error
+
+    class DomainError(RuntimeError):
+        pass
+
+    try:
+        raise DomainError("domain failure")
+    except DomainError as exc:
+        assert _is_output_validation_error(exc) is False

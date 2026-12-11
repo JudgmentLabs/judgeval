@@ -18,6 +18,8 @@ before serverless return or Tracer.shutdown() when stopping.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import weakref
 from typing import Any, Optional, Callable
 
@@ -33,9 +35,14 @@ from ._observer import (
     McpRequestInfo,
     Redact,
     ResolveOriginalTool,
+    attempt,
+    capture_mcp_call_error,
+    clear_captured_mcp_call_error,
     mark_mcp_call_error,
     set_mcp_caller,
 )
+
+_ERROR_WRAPPER_MARKER = "__judgeval_mcp_error_wrapped__"
 
 _instrumented: "weakref.WeakKeyDictionary[Any, weakref.ReferenceType[McpOptions]]" = (
     weakref.WeakKeyDictionary()
@@ -170,7 +177,10 @@ def _lowlevel_server(server: Any) -> Any:
 
 def _instrument(server: Any, options: McpOptions) -> bool:
     lowlevel = _lowlevel_server(server)
-    previous = _instrumented.get(lowlevel)
+    try:
+        previous = _instrumented.get(lowlevel)
+    except TypeError:
+        previous = None
     if previous is not None:
         if previous() != options:
             judgeval_logger.warning(
@@ -187,7 +197,10 @@ def _instrument(server: Any, options: McpOptions) -> bool:
     )
     from . import _v1, _v2
 
-    if _v2.instrument(observer, lowlevel) or _v1.instrument(observer, lowlevel):
+    if _v2.instrument(observer, lowlevel) or _v1.instrument(
+        observer, lowlevel, is_lowlevel_server=server is lowlevel
+    ):
+        _instrument_tool_errors(server, lowlevel)
         instrument_http_app(server)
         # Both adapters already skip handlers they wrapped, so a server that
         # can't be remembered here is still safe to instrument twice.
@@ -201,6 +214,39 @@ def _instrument(server: Any, options: McpOptions) -> bool:
         "Calls still run, but aren't traced."
     )
     return False
+
+
+def _wrap_async_tool_errors(owner: Any, attr: str) -> None:
+    original = getattr(owner, attr, None)
+    if original is None or not inspect.iscoroutinefunction(original):
+        return
+    if getattr(original, _ERROR_WRAPPER_MARKER, False):
+        return
+
+    @functools.wraps(original)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        clear_captured_mcp_call_error()
+        try:
+            result = await original(*args, **kwargs)
+        except Exception as error:
+            capture_mcp_call_error(error)
+            raise
+        clear_captured_mcp_call_error()
+        return result
+
+    setattr(wrapped, _ERROR_WRAPPER_MARKER, True)
+    setattr(owner, attr, wrapped)
+
+
+def _instrument_tool_errors(server: Any, lowlevel: Any) -> None:
+    if server is not lowlevel:
+        # Standalone fastmcp 3/4 and mcp 2.x MCPServer dispatch through
+        # server.call_tool; mcp 1.x FastMCP binds self.call_tool during
+        # __init__ and dispatches through _tool_manager.call_tool.
+        attempt(lambda: _wrap_async_tool_errors(server, "call_tool"))
+        manager = getattr(server, "_tool_manager", None)
+        if manager is not None:
+            attempt(lambda: _wrap_async_tool_errors(manager, "call_tool"))
 
 
 def _native_tool_lookup(server: Any) -> Optional[Callable[[str], Any]]:
