@@ -14,6 +14,8 @@ from pydantic import BaseModel
 from pydantic.types import SecretBytes, SecretStr
 
 from judgeval.utils.serialize import (
+    dump_json,
+    load_json_strict,
     decimal_encoder,
     generate_encoders_by_class_tuples,
     iso_format,
@@ -268,14 +270,14 @@ def test_dump_other_falls_back_to_str_when_repr_raises():
     assert _dump_other(obj=BadRepr()) == "str_fallback"
 
 
-def test_safe_serialize_falls_back_to_repr_on_orjson_failure():
+def test_safe_serialize_falls_back_to_repr_on_json_failure():
     from unittest.mock import patch
 
     class Obj:
         def __repr__(self):
             return "Obj()"
 
-    with patch("judgeval.utils.serialize.orjson.dumps", side_effect=Exception("fail")):
+    with patch("judgeval.utils.serialize.json.dumps", side_effect=Exception("fail")):
         result = safe_serialize(Obj())
     assert result == "Obj()"
 
@@ -394,3 +396,45 @@ def test_serialize_attribute_dict_uses_safe_serialize():
     result = serialize_attribute({"a": 1})
     assert isinstance(result, str)
     assert "a" in result
+
+
+def test_safe_serialize_normalizes_nested_nonfinite_floats():
+    payload = {
+        "mean": float("nan"),
+        "nested": [float("inf"), {"neg": float("-inf")}, 1.5],
+        "decimal_nan": Decimal("NaN"),
+    }
+    encoded = safe_serialize(payload)
+    assert load_json_strict(encoded) == {
+        "mean": None,
+        "nested": [None, {"neg": None}, 1.5],
+        "decimal_nan": None,
+    }
+
+
+def test_dump_json_supports_native_types_and_normalizes_nonfinite():
+    uid = UUID("12345678-1234-5678-1234-567812345678")
+    encoded = dump_json(
+        {
+            "date": datetime.date(2026, 12, 10),
+            "dt": datetime.datetime(2026, 12, 10, 12, 0, tzinfo=datetime.timezone.utc),
+            "uid": uid,
+            "nan": float("nan"),
+            "inf": float("inf"),
+        }
+    )
+    assert load_json_strict(encoded) == {
+        "date": "2026-12-10",
+        "dt": "2026-12-10T12:00:00+00:00",
+        "uid": str(uid),
+        "nan": None,
+        "inf": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "raw", ['{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}', '{"x": 1e309}']
+)
+def test_load_json_strict_rejects_nonfinite(raw: str):
+    with pytest.raises(ValueError):
+        load_json_strict(raw)

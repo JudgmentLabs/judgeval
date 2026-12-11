@@ -32,6 +32,41 @@ def test_start_posts_to_the_test_and_drops_unset_fields():
     )
 
 
+def test_start_sends_the_baseline_the_run_is_compared_against():
+    client = _client({"run_id": "r1", "test_suite_version": 2, "cases": []})
+    runs = testing.TestRunsFactory(client, "p1", "proj")
+
+    runs.start("t1", candidate="abc123", baseline={"candidate_prefix": "main-"})
+
+    client._request.assert_called_once_with(
+        "POST",
+        "https://api.example.com/v1/projects/p1/test-suites/t1/runs",
+        {"candidate": "abc123", "baseline": {"candidate_prefix": "main-"}},
+        None,
+    )
+
+
+def test_compare_reads_the_runs_comparison_against_its_baseline():
+    client = _client({"run_id": "r2", "baseline_run_id": "r1"})
+    runs = testing.TestRunsFactory(client, "p1", "proj")
+
+    assert runs.compare("r2") == {"run_id": "r2", "baseline_run_id": "r1"}
+    runs.compare("r2", baseline_run_id="r0")
+
+    assert client._request.call_args_list[0].args == (
+        "GET",
+        "https://api.example.com/v1/projects/p1/test-suites/runs/r2/compare",
+        {},
+        {},
+    )
+    assert client._request.call_args_list[1].args == (
+        "GET",
+        "https://api.example.com/v1/projects/p1/test-suites/runs/r2/compare",
+        {},
+        {"baseline_run_id": "r0"},
+    )
+
+
 def test_an_id_that_leaves_the_test_suites_route_is_rejected():
     client = _client()
     suites = testing.TestSuitesFactory(client, "p1", "proj")

@@ -344,17 +344,24 @@ def _build_version_config(
     min_score: Optional[float],
     max_score: Optional[float],
 ) -> VersionConfig:
-    """The requested rubric fields, the rest copied from `source`."""
+    """The requested rubric fields, the rest copied from `source`. Without a
+    `reasoning_level` the version runs the source's own runtime: its model
+    profile, or its preset when it has none."""
     definition = source["definition"]
-    return {
+    config: VersionConfig = {
         "prompt": prompt or definition["prompt"],
         "description": definition["description"]
         if description is None
         else description,
-        "reasoningLevel": reasoning_level or definition["reasoning_level"],
         "minScore": definition["min_score"] if min_score is None else min_score,
         "maxScore": definition["max_score"] if max_score is None else max_score,
     }
+    profile = definition.get("runtime_profile_id")
+    if reasoning_level or not profile:
+        config["reasoningLevel"] = reasoning_level or definition["reasoning_level"]
+    else:
+        config["runtimeProfileId"] = profile
+    return config
 
 
 def _resolve_score_type(
