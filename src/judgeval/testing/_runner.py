@@ -203,11 +203,28 @@ def resolve_suites(client: Judgeval, wanted: List[str]) -> Dict[str, str]:
     return found
 
 
+def _case_id(cases: List[Dict[str, Any]], want: str, suite_name: str) -> str:
+    """The ID of the one case that ``want`` is the ID or exact name of."""
+    if any(case["case_id"] == want for case in cases):
+        return want
+    matches: List[str] = [case["case_id"] for case in cases if case.get("name") == want]
+    if not matches:
+        raise RunnerError(
+            f"No case with the name or ID {want!r} in the test suite {suite_name!r}."
+        )
+    if len(matches) > 1:
+        raise RunnerError(
+            f"{len(matches)} cases are named {want!r} in the test suite {suite_name!r}. "
+            f"Pass one by its ID: {', '.join(matches)}."
+        )
+    return matches[0]
+
+
 def select_cases(
     client: Judgeval,
     suite_id: str,
-    name: str,
-    wanted: Sequence[str],
+    suite_name: str,
+    wanted_cases: Sequence[str],
     limit: Optional[int],
 ) -> Optional[Dict[str, Any]]:
     """The ``case_filter`` for the cases ``--case`` and ``--limit`` pick, or None for every case.
@@ -215,43 +232,34 @@ def select_cases(
     The wanted cases, each given by ID or exact name, in the suite's order;
     then the first ``limit`` of them.
     """
-    if not wanted and limit is None:
+    if not wanted_cases and limit is None:
         return None
     cases = list(_pages(client.test_suites.list_cases, "cases", test_suite_id=suite_id))
     ids = [case["case_id"] for case in cases]
-    if wanted:
-        chosen = set()
-        for want in wanted:
-            matches = (
-                [want]
-                if want in ids
-                else [case["case_id"] for case in cases if case.get("name") == want]
-            )
-            if not matches:
-                raise RunnerError(
-                    f"No case with the name or ID {want!r} in the test suite {name!r}."
-                )
-            if len(matches) > 1:
-                raise RunnerError(
-                    f"{len(matches)} cases are named {want!r} in the test suite {name!r}. "
-                    f"Pass one by its ID: {', '.join(matches)}."
-                )
-            chosen.add(matches[0])
+    if wanted_cases:
+        chosen = {_case_id(cases, want, suite_name) for want in wanted_cases}
         ids = [case_id for case_id in ids if case_id in chosen]
     # An empty suite has nothing to pick from, and no filter plays nothing too.
     return {"kind": "case_ids", "case_ids": ids[:limit]} if ids else None
 
 
 def select_suites(
-    client: Judgeval, wanted: List[str], cases: Sequence[str], limit: Optional[int]
+    client: Judgeval,
+    wanted_suites: List[str],
+    wanted_cases: Sequence[str],
+    limit: Optional[int],
 ) -> List[Tuple[str, str, Optional[Dict[str, Any]]]]:
     """Each wanted suite's ID, name and ``case_filter``.
 
     Every suite is checked before any is played, so a mistyped case spends nothing.
     """
     return [
-        (suite_id, name, select_cases(client, suite_id, name, cases, limit))
-        for suite_id, name in resolve_suites(client, wanted).items()
+        (
+            suite_id,
+            suite_name,
+            select_cases(client, suite_id, suite_name, wanted_cases, limit),
+        )
+        for suite_id, suite_name in resolve_suites(client, wanted_suites).items()
     ]
 
 

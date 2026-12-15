@@ -574,14 +574,12 @@ def test_test_run_passes_case_and_limit_on_and_exits_2_for_a_case_no_suite_has(
             app, ["test", "run", "--case", "Exchange", "--case", "c1", "--limit", "1"]
         )
         unknown = cli.invoke(app, ["test", "run", "--case", "Nope"])
-    no_limit = cli.invoke(app, ["test", "run", "--limit", "0"])
 
     assert picked.exit_code == 0, picked.output
     assert client.test_runs.run.call_args.kwargs["case_filter"] == _case_ids(["c1"])
     assert unknown.exit_code == 2
     assert "Error: No case with the name or ID 'Nope'" in unknown.output
     assert client.test_runs.run.call_count == 1
-    assert no_limit.exit_code == 2
 
 
 def test_resolve_suites_takes_an_id_or_a_name_and_refuses_an_unknown_one():

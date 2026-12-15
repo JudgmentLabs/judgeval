@@ -302,8 +302,8 @@ def test_run(
     """Run test suites through .judgment/run.py.
 
     --case and --limit play only some of each suite's cases, in the suite's
-    order, and --retry-failures then retries only among those. Every suite
-    run must have each case --case names. Both work with --harbor.
+    order, and --retry-failures then retries only among those. Each suite
+    must contain every case that --case names. Both work with --harbor.
 
     With --harbor, each case runs in a fresh container built from the
     Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
