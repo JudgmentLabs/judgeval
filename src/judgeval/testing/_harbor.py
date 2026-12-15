@@ -21,7 +21,7 @@ import shutil
 import subprocess
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence
 
 from dotenv import dotenv_values, load_dotenv
 
@@ -35,8 +35,8 @@ from judgeval.testing._runner import (
     _wanted_suites,
     hand_over,
     report_suite,
-    resolve_suites,
     retry_failed,
+    select_suites,
 )
 
 if TYPE_CHECKING:
@@ -169,16 +169,20 @@ def run_suites(
     candidate: Optional[str],
     retry_failures: bool,
     concurrency: int,
+    cases: Sequence[str] = (),
+    limit: Optional[int] = None,
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``, one container per case.
 
-    Returns how many cases failed.
+    ``cases`` and ``limit`` play only some of each suite's cases, as they do
+    without Harbor. Returns how many cases failed.
     """
     from judgeval import Judgeval
 
     project, wanted = _wanted_suites(root, suites)
     harbor = harbor_command()
     client = Judgeval(project_name=project)
+    selected = select_suites(client, wanted, cases, limit)
     image = build_image(root, project)
     env_file = root / ".env"
     # Harbor reads each value from this process's environment. Only set values
@@ -202,8 +206,8 @@ def run_suites(
     run_options = _run_options(candidate)
 
     failures = 0
-    for suite_id, name in resolve_suites(client, wanted).items():
-        played = play(suite_id, name, **run_options)
+    for suite_id, name, case_filter in selected:
+        played = play(suite_id, name, **run_options, case_filter=case_filter)
         if played is None:
             continue
         run_id, results = played

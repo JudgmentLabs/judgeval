@@ -170,6 +170,21 @@ def test_retry_failures_plays_only_the_failed_cases_again_and_counts_the_retry(
     assert "runs/r2" in out
 
 
+def test_case_and_limit_start_the_run_with_only_the_picked_cases(agent):
+    client = _client()
+    with (
+        patch("judgeval.Judgeval", return_value=client),
+        patch.object(_harbor.shutil, "which", return_value="/usr/bin/tool"),
+        patch.object(_harbor.subprocess, "run"),
+    ):
+        _harbor.run_suites(agent, [], None, False, 3, ["Thai lunch for 8"], 1)
+
+    assert client.test_runs.start.call_args.kwargs["case_filter"] == {
+        "kind": "case_ids",
+        "case_ids": ["c2"],
+    }
+
+
 def test_run_suites_refuses_to_report_a_run_with_unscored_cases(agent):
     with pytest.raises(_runner.RunnerError, match="2 of 2 cases were not scored"):
         _run(agent, _client(scored_at=None))
