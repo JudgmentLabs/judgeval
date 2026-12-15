@@ -287,8 +287,23 @@ def test_run(
         "--harbor",
         help="Play each case in its own container with Harbor, from the Dockerfile in this folder",
     ),
+    cases: list[str] = typer.Option(
+        [],
+        "--case",
+        help="Play only this case, by ID or name, of each suite; repeat for each",
+    ),
+    limit: Optional[int] = typer.Option(
+        None,
+        "--limit",
+        min=1,
+        help="Play only the first N cases of each suite, or of the ones --case names",
+    ),
 ):
     """Run test suites through .judgment/run.py.
+
+    --case and --limit play only some of each suite's cases, in the suite's
+    order, and --retry-failures then retries only among those. Every suite
+    run must have each case --case names. Both work with --harbor.
 
     With --harbor, each case runs in a fresh container built from the
     Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
@@ -299,7 +314,7 @@ def test_run(
 
     with _exit_2_on_error():
         failures = (_harbor if harbor else _runner).run_suites(
-            Path.cwd(), suites, candidate, retry_failures, concurrency
+            Path.cwd(), suites, candidate, retry_failures, concurrency, cases, limit
         )
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)

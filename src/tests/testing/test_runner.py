@@ -486,6 +486,104 @@ def test_run_suite_does_not_retry_when_the_only_unpassed_case_has_no_checks():
     assert client.test_runs.run.call_count == 1
 
 
+def _suite_cases(*cases: tuple[str, str]) -> MagicMock:
+    """A client whose suite has these (ID, name) cases, a page each."""
+    pages = [
+        {
+            "cases": [{"case_id": case_id, "name": name}],
+            "next_offset": offset + 1 if offset + 1 < len(cases) else None,
+        }
+        for offset, (case_id, name) in enumerate(cases)
+    ]
+    client = MagicMock()
+    client.test_suites.list_cases.side_effect = lambda test_suite_id, offset: pages[
+        offset
+    ]
+    return client
+
+
+def _case_ids(case_ids: list[str]) -> dict:
+    return {"kind": "case_ids", "case_ids": case_ids}
+
+
+def test_select_cases_takes_ids_or_names_in_the_suites_order_then_the_first_limit():
+    client = _suite_cases(("c1", "Refund"), ("c2", "Exchange"), ("c3", "Refund late"))
+
+    def select(wanted, limit):
+        return _runner.select_cases(client, "t1", "Baseline", wanted, limit)
+
+    assert select([], None) is None
+    assert select(["Refund late", "c1"], None) == _case_ids(["c1", "c3"])
+    assert select([], 2) == _case_ids(["c1", "c2"])
+    assert select(["c3", "Exchange", "c1"], 2) == _case_ids(["c1", "c2"])
+
+    empty = MagicMock()
+    empty.test_suites.list_cases.return_value = {"cases": [], "next_offset": None}
+    assert _runner.select_cases(empty, "t1", "Baseline", [], 3) is None
+
+
+def test_select_cases_refuses_an_unknown_case_and_a_name_two_cases_share():
+    client = _suite_cases(("c1", "Refund"), ("c2", "Refund"))
+
+    with pytest.raises(
+        _runner.RunnerError,
+        match="No case with the name or ID 'Nope' in the test suite 'Baseline'",
+    ):
+        _runner.select_cases(client, "t1", "Baseline", ["c1", "Nope"], None)
+    with pytest.raises(
+        _runner.RunnerError,
+        match="2 cases are named 'Refund' .* Pass one by its ID: c1, c2",
+    ):
+        _runner.select_cases(client, "t1", "Baseline", ["Refund"], None)
+
+
+def test_run_suite_plays_only_the_picked_cases_and_retries_only_the_failed_ones():
+    first = {"run_id": "r1", "results": [_result("c1", True), _result("c2", False)]}
+    retry = {"run_id": "r2", "results": [_result("c2", True)]}
+    client = _client([first, retry])
+
+    _, text, failures = _runner.run_suite(
+        client, "t1", "Baseline", lambda c, e: None, True, _case_ids(["c1", "c2"])
+    )
+
+    assert failures == 0 and "2 passed, 0 failed, 2 total" in text
+    assert [
+        call.kwargs["case_filter"] for call in client.test_runs.run.call_args_list
+    ] == [_case_ids(["c1", "c2"]), _case_ids(["c2"])]
+
+
+def test_test_run_passes_case_and_limit_on_and_exits_2_for_a_case_no_suite_has(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    _runner.init(tmp_path, "support-agent", ["Baseline"])
+    client = _suite_cases(("c1", "Refund"), ("c2", "Exchange"))
+    client.test_suites.list.return_value = {
+        "test_suites": [{"test_suite_id": "t1", "name": "Baseline"}],
+        "next_offset": None,
+    }
+    client._internal_client.base_url = "https://api.judgmentlabs.ai"
+    client.test_runs.run.return_value = {"run_id": "r1", "results": []}
+    cli = CliRunner()
+
+    with (
+        patch("judgeval.Judgeval", return_value=client),
+        patch.object(_runner, "_load_traced_run"),
+    ):
+        picked = cli.invoke(
+            app, ["test", "run", "--case", "Exchange", "--case", "c1", "--limit", "1"]
+        )
+        unknown = cli.invoke(app, ["test", "run", "--case", "Nope"])
+    no_limit = cli.invoke(app, ["test", "run", "--limit", "0"])
+
+    assert picked.exit_code == 0, picked.output
+    assert client.test_runs.run.call_args.kwargs["case_filter"] == _case_ids(["c1"])
+    assert unknown.exit_code == 2
+    assert "Error: No case with the name or ID 'Nope'" in unknown.output
+    assert client.test_runs.run.call_count == 1
+    assert no_limit.exit_code == 2
+
+
 def test_resolve_suites_takes_an_id_or_a_name_and_refuses_an_unknown_one():
     pages = {
         0: {
