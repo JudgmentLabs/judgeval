@@ -7,8 +7,9 @@ An agent keeps what Judgment runs in a ``.judgment/`` folder at its root:
       run.py          # def run(case, environment): run the agent on one case
 
 ``judgeval test run`` plays every suite in ``judgment.json``, or the ones named
-with ``--suite``, and fails when a case fails. For anything this does not
-cover, call ``client.test_runs.run`` from your own script.
+with ``--suite``, and fails when a case fails. ``--case`` and ``--limit`` play
+only some of each suite's cases. For anything this does not cover, call
+``client.test_runs.run`` from your own script.
 
 To play each case in a process of its own, such as a container, hand the cases
 over as files. ``judgeval test start --out DIR`` starts the runs and writes one
@@ -34,6 +35,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Sequence,
     TextIO,
     Tuple,
     TypedDict,
@@ -199,6 +201,66 @@ def resolve_suites(client: Judgeval, wanted: List[str]) -> Dict[str, str]:
             )
         found[suite_id] = names[suite_id]
     return found
+
+
+def _case_id(cases: List[Dict[str, Any]], want: str, suite_name: str) -> str:
+    """The ID of the one case that ``want`` is the ID or exact name of."""
+    if any(case["case_id"] == want for case in cases):
+        return want
+    matches: List[str] = [case["case_id"] for case in cases if case.get("name") == want]
+    if not matches:
+        raise RunnerError(
+            f"No case with the name or ID {want!r} in the test suite {suite_name!r}."
+        )
+    if len(matches) > 1:
+        raise RunnerError(
+            f"{len(matches)} cases are named {want!r} in the test suite {suite_name!r}. "
+            f"Pass one by its ID: {', '.join(matches)}."
+        )
+    return matches[0]
+
+
+def select_cases(
+    client: Judgeval,
+    suite_id: str,
+    suite_name: str,
+    wanted_cases: Sequence[str],
+    limit: Optional[int],
+) -> Optional[Dict[str, Any]]:
+    """The ``case_filter`` for the cases ``--case`` and ``--limit`` pick, or None for every case.
+
+    The wanted cases, each given by ID or exact name, in the suite's order;
+    then the first ``limit`` of them.
+    """
+    if not wanted_cases and limit is None:
+        return None
+    cases = list(_pages(client.test_suites.list_cases, "cases", test_suite_id=suite_id))
+    ids = [case["case_id"] for case in cases]
+    if wanted_cases:
+        chosen = {_case_id(cases, want, suite_name) for want in wanted_cases}
+        ids = [case_id for case_id in ids if case_id in chosen]
+    # An empty suite has nothing to pick from, and no filter plays nothing too.
+    return {"kind": "case_ids", "case_ids": ids[:limit]} if ids else None
+
+
+def select_suites(
+    client: Judgeval,
+    wanted_suites: List[str],
+    wanted_cases: Sequence[str],
+    limit: Optional[int],
+) -> List[Tuple[str, str, Optional[Dict[str, Any]]]]:
+    """Each wanted suite's ID, name and ``case_filter``.
+
+    Every suite is checked before any is played, so a mistyped case spends nothing.
+    """
+    return [
+        (
+            suite_id,
+            suite_name,
+            select_cases(client, suite_id, suite_name, wanted_cases, limit),
+        )
+        for suite_id, suite_name in resolve_suites(client, wanted_suites).items()
+    ]
 
 
 def run_url(client: Judgeval, suite_id: str, run_id: str) -> Optional[str]:
@@ -378,18 +440,26 @@ def run_suite(
     name: str,
     run_case: RunCase,
     retry_failures: bool,
+    case_filter: Optional[Dict[str, Any]] = None,
     **run_options: Any,
 ) -> Tuple[str, str, int]:
-    """Run one suite. Returns its Markdown report, its plain summary and how many cases failed."""
+    """Run one suite, or the cases ``case_filter`` picks.
 
-    def play(name: str, **case_filter: Any) -> Played:
+    Returns its Markdown report, its plain summary and how many cases failed.
+    """
+
+    def play(name: str, case_filter: Optional[Dict[str, Any]]) -> Played:
         with progress(name) as show:
             finished = client.test_runs.run(
-                suite_id, run_case, **run_options, **case_filter, on_progress=show
+                suite_id,
+                run_case,
+                **run_options,
+                case_filter=case_filter,
+                on_progress=show,
             )
         return finished["run_id"], finished["results"]
 
-    run_id, results = play(name)
+    run_id, results = play(name, case_filter)
     links = [_link(client, suite_id, "run", run_id)]
     if retry_failures:
         results = retry_failed(
@@ -397,9 +467,7 @@ def run_suite(
             suite_id,
             results,
             links,
-            lambda case_filter: play(
-                f"{name}, retry of failed cases", case_filter=case_filter
-            ),
+            lambda failed: play(f"{name}, retry of failed cases", failed),
         )
     return report_suite(client, suite_id, name, results, links)
 
@@ -453,8 +521,13 @@ def run_suites(
     candidate: Optional[str],
     retry_failures: bool,
     concurrency: int,
+    cases: Sequence[str] = (),
+    limit: Optional[int] = None,
 ) -> int:
-    """Run the named suites, or every suite in ``judgment.json``. Returns how many cases failed."""
+    """Run the named suites, or every suite in ``judgment.json``. Returns how many cases failed.
+
+    ``cases`` and ``limit`` play only some of each suite's cases: see ``select_cases``.
+    """
     from judgeval import Judgeval
 
     project, wanted = _wanted_suites(root, suites)
@@ -462,10 +535,10 @@ def run_suites(
     client = Judgeval(project_name=project)
     run_options = {**_run_options(candidate), "max_concurrency": concurrency}
     failures = 0
-    for suite_id, name in resolve_suites(client, wanted).items():
+    for suite_id, name, case_filter in select_suites(client, wanted, cases, limit):
         # Reported as each suite finishes, so a later suite's error loses nothing.
         markdown, text, failed = run_suite(
-            client, suite_id, name, run_case, retry_failures, **run_options
+            client, suite_id, name, run_case, retry_failures, case_filter, **run_options
         )
         _emit(markdown, text)
         failures += failed
