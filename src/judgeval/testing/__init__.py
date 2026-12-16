@@ -1034,6 +1034,70 @@ class TestRunsFactory(ProjectScopedFactory):
         )
 
 
+def _metric_value(value: float) -> str:
+    """A metric value rounded to 4 decimals, without trailing zeros."""
+    return f"{round(value, 4):f}".rstrip("0").rstrip(".")
+
+
+def comparison_report(
+    comparison: TestRunComparison,
+    baseline_url: Optional[str] = None,
+    case_names: Optional[Mapping[str, str]] = None,
+) -> str:
+    """A run against its baseline, from :meth:`TestRunsFactory.compare`, as Markdown.
+
+    A table of the pass rate and each metric in both runs with the change,
+    then the cases whose outcome changed, by name where ``case_names`` has it.
+
+    ```python
+    comparison = client.test_runs.compare(run_id)
+    print(comparison_report(comparison))
+    ```
+    """
+    names = case_names or {}
+    linked = (
+        f"[baseline run]({baseline_url})"
+        if baseline_url
+        else f"baseline run `{comparison['baseline_run_id']}`"
+    )
+    rate = comparison["pass_rate"]
+    lines = [
+        f"Compared with the {linked} over {comparison['cases_compared']} cases:",
+        "",
+        "| Metric | This run | Baseline | Change |",
+        "|---|---|---|---|",
+    ]
+    if rate["value"] is not None and rate["baseline_value"] is not None:
+        points = round((rate["value"] - rate["baseline_value"]) * 100)
+        lines.append(
+            f"| Pass rate | {round(rate['value'] * 100)}% "
+            f"| {round(rate['baseline_value'] * 100)}% | {points:+d} pts |"
+        )
+    for metric in comparison["metrics"]:
+        pct = metric["delta_pct"]
+        delta = _metric_value(metric["delta"])
+        change = (
+            f"{round(pct * 100):+d}%"
+            if pct is not None
+            else delta
+            if delta.startswith("-")
+            else f"+{delta}"
+        )
+        lines.append(
+            f"| {metric['name']} ({metric['rollup']}) "
+            f"| {_metric_value(metric['value'])} "
+            f"| {_metric_value(metric['baseline_value'])} | {change} |"
+        )
+    for heading, case_ids in (
+        ("Newly failing", comparison["newly_failing"]),
+        ("Newly passing", comparison["newly_passing"]),
+    ):
+        if case_ids:
+            listed = ", ".join(names.get(case_id, case_id) for case_id in case_ids)
+            lines += ["", f"{heading}: {listed}"]
+    return "\n".join(lines)
+
+
 __all__ = (
     "NO_MATCH",
     "Baseline",
@@ -1055,6 +1119,7 @@ __all__ = (
     "TestSuitesClient",
     "TestSuitesFactory",
     "canned_tool_result",
+    "comparison_report",
     "current_environment",
     "mockable",
     "play_case",

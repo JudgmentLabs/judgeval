@@ -452,6 +452,81 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     }
 
 
+def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_is_none():
+    first = {"run_id": "r1", "results": [_result("c1", True), _result("c2", False)]}
+    url = "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs"
+    client = _client([first])
+    client.test_runs.get.return_value = {"baseline_run_id": "r0"}
+    client.test_runs.compare.return_value = {
+        "run_id": "r1",
+        "baseline_run_id": "r0",
+        "cases_compared": 2,
+        "pass_rate": {"value": 0.5, "baseline_value": 1.0},
+        "metrics": [
+            {
+                "name": "cost_usd",
+                "rollup": "sum",
+                "cases_compared": 2,
+                "value": 0.0123,
+                "baseline_value": 0.01,
+                "delta": 0.0023,
+                "delta_pct": 0.23,
+            },
+            {
+                "name": "tool_calls",
+                "rollup": "mean",
+                "cases_compared": 2,
+                "value": 2.5,
+                "baseline_value": 0,
+                "delta": 2.5,
+                "delta_pct": None,
+            },
+        ],
+        "newly_failing": ["c2"],
+        "newly_passing": [],
+        "cases": [],
+    }
+
+    markdown, _, _ = _runner.run_suite(
+        client,
+        "t1",
+        "Refund capability",
+        lambda c, e: None,
+        False,
+        candidate="x",
+        baseline={"candidate_prefix": "main-"},
+    )
+
+    assert markdown == (
+        f"### Refund capability: 1/2 passed ([run]({url}/r1))\n"
+        "- **Legacy order, unused backpack**\n"
+        "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
+        "\n"
+        f"Compared with the [baseline run]({url}/r0) over 2 cases:\n"
+        "\n"
+        "| Metric | This run | Baseline | Change |\n"
+        "|---|---|---|---|\n"
+        "| Pass rate | 50% | 100% | -50 pts |\n"
+        "| cost_usd (sum) | 0.0123 | 0.01 | +23% |\n"
+        "| tool_calls (mean) | 2.5 | 0 | +2.5 |\n"
+        "\n"
+        "Newly failing: Legacy order, unused backpack"
+    )
+    client.test_runs.compare.assert_called_once_with("r1")
+
+    client = _client([first])
+    client.test_runs.get.return_value = {"baseline_run_id": None}
+    markdown, _, _ = _runner.run_suite(
+        client,
+        "t1",
+        "Refund capability",
+        lambda c, e: None,
+        False,
+        baseline={"candidate_prefix": "main-"},
+    )
+    assert markdown.endswith("\n\nNo baseline run to compare with yet.")
+
+
 def test_progress_is_a_line_per_change_in_a_log_and_one_rewritten_line_on_a_terminal():
     def shown(is_terminal: bool) -> str:
         stream = io.StringIO()
@@ -552,7 +627,7 @@ def test_run_suite_plays_only_the_picked_cases_and_retries_only_the_failed_ones(
     ] == [_case_ids(["c1", "c2"]), _case_ids(["c2"])]
 
 
-def test_test_run_passes_case_and_limit_on_and_exits_2_for_a_case_no_suite_has(
+def test_test_run_passes_case_limit_and_baseline_on_and_exits_2_for_a_case_no_suite_has(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -564,6 +639,7 @@ def test_test_run_passes_case_and_limit_on_and_exits_2_for_a_case_no_suite_has(
     }
     client._internal_client.base_url = "https://api.judgmentlabs.ai"
     client.test_runs.run.return_value = {"run_id": "r1", "results": []}
+    client.test_runs.get.return_value = {"baseline_run_id": None}
     cli = CliRunner()
 
     with (
@@ -571,12 +647,18 @@ def test_test_run_passes_case_and_limit_on_and_exits_2_for_a_case_no_suite_has(
         patch.object(_runner, "_load_traced_run"),
     ):
         picked = cli.invoke(
-            app, ["test", "run", "--case", "Exchange", "--case", "c1", "--limit", "1"]
+            app,
+            ["test", "run", "--case", "Exchange", "--case", "c1", "--limit", "1"]
+            + ["--baseline", "main-"],
         )
         unknown = cli.invoke(app, ["test", "run", "--case", "Nope"])
 
     assert picked.exit_code == 0, picked.output
-    assert client.test_runs.run.call_args.kwargs["case_filter"] == _case_ids(["c1"])
+    kwargs = client.test_runs.run.call_args.kwargs
+    assert (kwargs["case_filter"], kwargs["baseline"]) == (
+        _case_ids(["c1"]),
+        {"candidate_prefix": "main-"},
+    )
     assert unknown.exit_code == 2
     assert "Error: No case with the name or ID 'Nope'" in unknown.output
     assert client.test_runs.run.call_count == 1
