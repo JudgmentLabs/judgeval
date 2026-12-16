@@ -461,7 +461,7 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "run_id": "r1",
         "baseline_run_id": "r0",
         "cases_compared": 2,
-        "pass_rate": {"value": 0.5, "baseline_value": 1.0},
+        "pass_rate": {"value": 0.625, "baseline_value": 0.5},
         "metrics": [
             {
                 "name": "cost_usd",
@@ -470,7 +470,7 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
                 "value": 0.0123,
                 "baseline_value": 0.01,
                 "delta": 0.0023,
-                "delta_pct": 0.23,
+                "delta_pct": 0.125,
             },
             {
                 "name": "tool_calls",
@@ -506,8 +506,8 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "\n"
         "| Metric | This run | Baseline | Change |\n"
         "|---|---|---|---|\n"
-        "| Pass rate | 50% | 100% | -50 pts |\n"
-        "| cost_usd (sum) | 0.0123 | 0.01 | +23% |\n"
+        "| Pass rate | 63% | 50% | +13 pts |\n"
+        "| cost_usd (sum) | 0.0123 | 0.01 | +13% |\n"
         "| tool_calls (mean) | 2.5 | 0 | +2.5 |\n"
         "\n"
         "Newly failing: Legacy order, unused backpack"
@@ -524,7 +524,13 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         False,
         baseline={"candidate_prefix": "main-"},
     )
-    assert markdown.endswith("\n\nNo baseline run to compare with yet.")
+    assert markdown == (
+        f"### Refund capability: 1/2 passed ([run]({url}/r1))\n"
+        "- **Legacy order, unused backpack**\n"
+        "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
+        "\n"
+        "No baseline run to compare with yet."
+    )
 
 
 def test_progress_is_a_line_per_change_in_a_log_and_one_rewritten_line_on_a_terminal():

@@ -12,6 +12,7 @@ import asyncio
 import copy
 import functools
 import inspect
+import math
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1034,9 +1035,14 @@ class TestRunsFactory(ProjectScopedFactory):
         )
 
 
+def _round_half_up(value: float) -> int:
+    """Rounds as JavaScript's ``Math.round`` does, so both SDKs print the same report."""
+    return math.floor(value + 0.5)
+
+
 def _metric_value(value: float) -> str:
     """A metric value rounded to 4 decimals, without trailing zeros."""
-    return f"{round(value, 4):f}".rstrip("0").rstrip(".")
+    return f"{_round_half_up(value * 1e4) / 1e4:f}".rstrip("0").rstrip(".")
 
 
 def comparison_report(
@@ -1068,16 +1074,16 @@ def comparison_report(
         "|---|---|---|---|",
     ]
     if rate["value"] is not None and rate["baseline_value"] is not None:
-        points = round((rate["value"] - rate["baseline_value"]) * 100)
+        points = _round_half_up((rate["value"] - rate["baseline_value"]) * 100)
         lines.append(
-            f"| Pass rate | {round(rate['value'] * 100)}% "
-            f"| {round(rate['baseline_value'] * 100)}% | {points:+d} pts |"
+            f"| Pass rate | {_round_half_up(rate['value'] * 100)}% "
+            f"| {_round_half_up(rate['baseline_value'] * 100)}% | {points:+d} pts |"
         )
     for metric in comparison["metrics"]:
         pct = metric["delta_pct"]
         delta = _metric_value(metric["delta"])
         change = (
-            f"{round(pct * 100):+d}%"
+            f"{_round_half_up(pct * 100):+d}%"
             if pct is not None
             else delta
             if delta.startswith("-")
