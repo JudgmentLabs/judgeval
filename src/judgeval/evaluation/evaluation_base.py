@@ -134,13 +134,22 @@ class EvaluatorRunner(ABC, Generic[S]):
             if elapsed > timeout_seconds:
                 raise TimeoutError(f"Evaluation timed out after {timeout_seconds}s")
 
-            response = self._client.get_projects_experiments_by_run_id(
-                project_id=project_id,
-                run_id=eval_id,
-            )
-            results_data = cast(
-                List[ExperimentRunItem], response.get("results", []) or []
-            )
+            results_data: List[ExperimentRunItem] = []
+            cursor: Optional[str] = None
+            while True:
+                response = self._client.get_projects_experiments_by_run_id(
+                    project_id=project_id,
+                    run_id=eval_id,
+                    cursor=cursor,
+                )
+                results_data.extend(
+                    cast(List[ExperimentRunItem], response.get("results", []) or [])
+                )
+                next_cursor = response.get("next_cursor")
+                if not next_cursor:
+                    break
+                cursor = next_cursor
+
             poll_count += 1
 
             completed = len(results_data)
@@ -153,7 +162,7 @@ class EvaluatorRunner(ABC, Generic[S]):
                 f"Poll {poll_count}: {completed}/{expected_count} results ready"
             )
 
-            if completed == expected_count:
+            if completed >= expected_count:
                 break
             time.sleep(2)
 
@@ -188,7 +197,21 @@ class EvaluatorRunner(ABC, Generic[S]):
                 "evaluation result payload."
             )
 
-        for i, res in enumerate(results_data):
+        results_by_example = {
+            res.get("example_id"): res
+            for res in results_data
+            if res.get("example_id") is not None
+        }
+        if results_by_example:
+            ordered = [
+                (example, results_by_example[example.example_id])
+                for example in examples
+                if example.example_id in results_by_example
+            ]
+        else:
+            ordered = list(zip(examples, results_data))
+
+        for i, (example, res) in enumerate(ordered):
             judgeval_logger.info(f"Processing result {i + 1}: {res.keys()}")
 
             scorers_raw = res.get("scorers", [])
@@ -228,7 +251,7 @@ class EvaluatorRunner(ABC, Generic[S]):
             results.append(
                 ScoringResult(
                     scorers_data=scorers_data,
-                    data_object=examples[i],
+                    data_object=example,
                 )
             )
 
