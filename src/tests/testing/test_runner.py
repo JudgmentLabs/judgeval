@@ -473,7 +473,7 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
                 "delta_pct": 0.125,
             },
             {
-                "name": "tool_calls",
+                "name": "P(success | retry)",
                 "rollup": "mean",
                 "cases_compared": 2,
                 "value": 2.5,
@@ -487,7 +487,7 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "cases": [],
     }
 
-    markdown, _, _ = _runner.run_suite(
+    markdown, text, _ = _runner.run_suite(
         client,
         "t1",
         "Refund capability",
@@ -508,15 +508,26 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "|---|---|---|---|\n"
         "| Pass rate | 63% | 50% | +13 pts |\n"
         "| cost_usd (sum) | 0.0123 | 0.01 | +13% |\n"
-        "| tool_calls (mean) | 2.5 | 0 | +2.5 |\n"
+        "| P(success \\| retry) (mean) | 2.5 | 0 | +2.5 |\n"
         "\n"
         "Newly failing: Legacy order, unused backpack"
+    )
+    assert text == (
+        "Refund capability: 1 passed, 1 failed, 2 total\n"
+        "  FAILED Legacy order, unused backpack\n"
+        "    Refund issued: expected eq Issued, got Not attempted\n"
+        f"  Run: {url}/r1\n"
+        f"  Compared with the baseline run over 2 cases: {url}/r0\n"
+        "    Pass rate: 63% (baseline 50%, +13 pts)\n"
+        "    cost_usd (sum): 0.0123 (baseline 0.01, +13%)\n"
+        "    P(success | retry) (mean): 2.5 (baseline 0, +2.5)\n"
+        "    Newly failing: Legacy order, unused backpack"
     )
     client.test_runs.compare.assert_called_once_with("r1")
 
     client = _client([first])
     client.test_runs.get.return_value = {"baseline_run_id": None}
-    markdown, _, _ = _runner.run_suite(
+    markdown, text, _ = _runner.run_suite(
         client,
         "t1",
         "Refund capability",
@@ -531,6 +542,19 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "\n"
         "No baseline run to compare with yet."
     )
+    assert text == (
+        "Refund capability: 1 passed, 1 failed, 2 total\n"
+        "  FAILED Legacy order, unused backpack\n"
+        "    Refund issued: expected eq Issued, got Not attempted\n"
+        f"  Run: {url}/r1\n"
+        "  No baseline run to compare with yet."
+    )
+
+    client = _client([first])
+    _runner.run_suite(
+        client, "t1", "Refund capability", lambda c, e: None, False, baseline=None
+    )
+    client.test_runs.get.assert_not_called()
 
 
 def test_progress_is_a_line_per_change_in_a_log_and_one_rewritten_line_on_a_terminal():

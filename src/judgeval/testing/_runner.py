@@ -24,6 +24,7 @@ import os
 import re
 import runpy
 import sys
+import textwrap
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -50,6 +51,7 @@ from judgeval.testing import (
     RunStage,
     StartedCase,
     comparison_report,
+    comparison_summary,
     play_case,
 )
 
@@ -442,16 +444,16 @@ def report_suite(
         else {}
     )
     markdown = report(name, results, case_names, links)
+    text = summary(name, results, case_names, links)
     if comparison is not None:
         baseline_url = run_url(client, suite_id, comparison["baseline_run_id"])
         markdown += "\n\n" + comparison_report(comparison, baseline_url, case_names)
+        compared = comparison_summary(comparison, baseline_url, case_names)
+        text += "\n" + textwrap.indent(compared, "  ")
     elif compared_run_id is not None:
         markdown += "\n\nNo baseline run to compare with yet."
-    return (
-        markdown,
-        summary(name, results, case_names, links),
-        failures,
-    )
+        text += "\n  No baseline run to compare with yet."
+    return markdown, text, failures
 
 
 def run_suite(
@@ -490,7 +492,7 @@ def run_suite(
             lambda failed: play(f"{name}, retry of failed cases", failed),
         )
     # The retry runs only the failed cases, so the first run is the one to compare.
-    compared = run_id if "baseline" in run_options else None
+    compared = run_id if run_options.get("baseline") else None
     return report_suite(client, suite_id, name, results, links, compared)
 
 

@@ -27,6 +27,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Tuple,
     TypedDict,
     TypeVar,
     Union,
@@ -1045,6 +1046,61 @@ def _metric_value(value: float) -> str:
     return f"{_round_half_up(value * 1e4) / 1e4:f}".rstrip("0").rstrip(".")
 
 
+#: One row of a comparison: what is compared, its value, the baseline's, and the change.
+ComparisonRow = Tuple[str, str, str, str]
+
+
+def _comparison_parts(
+    comparison: TestRunComparison, case_names: Optional[Mapping[str, str]]
+) -> Tuple[List[ComparisonRow], List[Tuple[str, str]]]:
+    """The rows of a comparison, and each outcome change with the cases' names."""
+    names = case_names or {}
+    rate = comparison["pass_rate"]
+    rows: List[ComparisonRow] = []
+    if rate["value"] is not None and rate["baseline_value"] is not None:
+        points = _round_half_up((rate["value"] - rate["baseline_value"]) * 100)
+        rows.append(
+            (
+                "Pass rate",
+                f"{_round_half_up(rate['value'] * 100)}%",
+                f"{_round_half_up(rate['baseline_value'] * 100)}%",
+                f"{points:+d} pts",
+            )
+        )
+    for metric in comparison["metrics"]:
+        pct = metric["delta_pct"]
+        delta = _metric_value(metric["delta"])
+        change = (
+            f"{_round_half_up(pct * 100):+d}%"
+            if pct is not None
+            else delta
+            if delta.startswith("-")
+            else f"+{delta}"
+        )
+        rows.append(
+            (
+                f"{metric['name']} ({metric['rollup']})",
+                _metric_value(metric["value"]),
+                _metric_value(metric["baseline_value"]),
+                change,
+            )
+        )
+    changed = [
+        (heading, ", ".join(names.get(case_id, case_id) for case_id in case_ids))
+        for heading, case_ids in (
+            ("Newly failing", comparison["newly_failing"]),
+            ("Newly passing", comparison["newly_passing"]),
+        )
+        if case_ids
+    ]
+    return rows, changed
+
+
+def _cell(text: str) -> str:
+    """Keeps text inside one Markdown table cell."""
+    return re.sub(r"\s*\n\s*", " ", text).replace("|", "\\|")
+
+
 def comparison_report(
     comparison: TestRunComparison,
     baseline_url: Optional[str] = None,
@@ -1060,48 +1116,42 @@ def comparison_report(
     print(comparison_report(comparison))
     ```
     """
-    names = case_names or {}
     linked = (
         f"[baseline run]({baseline_url})"
         if baseline_url
         else f"baseline run `{comparison['baseline_run_id']}`"
     )
-    rate = comparison["pass_rate"]
+    rows, changed = _comparison_parts(comparison, case_names)
     lines = [
         f"Compared with the {linked} over {comparison['cases_compared']} cases:",
         "",
         "| Metric | This run | Baseline | Change |",
         "|---|---|---|---|",
+        *(f"| {' | '.join(_cell(cell) for cell in row)} |" for row in rows),
     ]
-    if rate["value"] is not None and rate["baseline_value"] is not None:
-        points = _round_half_up((rate["value"] - rate["baseline_value"]) * 100)
-        lines.append(
-            f"| Pass rate | {_round_half_up(rate['value'] * 100)}% "
-            f"| {_round_half_up(rate['baseline_value'] * 100)}% | {points:+d} pts |"
-        )
-    for metric in comparison["metrics"]:
-        pct = metric["delta_pct"]
-        delta = _metric_value(metric["delta"])
-        change = (
-            f"{_round_half_up(pct * 100):+d}%"
-            if pct is not None
-            else delta
-            if delta.startswith("-")
-            else f"+{delta}"
-        )
-        lines.append(
-            f"| {metric['name']} ({metric['rollup']}) "
-            f"| {_metric_value(metric['value'])} "
-            f"| {_metric_value(metric['baseline_value'])} | {change} |"
-        )
-    for heading, case_ids in (
-        ("Newly failing", comparison["newly_failing"]),
-        ("Newly passing", comparison["newly_passing"]),
-    ):
-        if case_ids:
-            listed = ", ".join(names.get(case_id, case_id) for case_id in case_ids)
-            lines += ["", f"{heading}: {listed}"]
+    for heading, listed in changed:
+        lines += ["", f"{heading}: {listed}"]
     return "\n".join(lines)
+
+
+def comparison_summary(
+    comparison: TestRunComparison,
+    baseline_url: Optional[str] = None,
+    case_names: Optional[Mapping[str, str]] = None,
+) -> str:
+    """The same comparison as :func:`comparison_report`, as plain text for a terminal or a CI log."""
+    where = baseline_url or comparison["baseline_run_id"]
+    rows, changed = _comparison_parts(comparison, case_names)
+    return "\n".join(
+        [
+            f"Compared with the baseline run over {comparison['cases_compared']} cases: {where}",
+            *(
+                f"  {label}: {value} (baseline {baseline}, {change})"
+                for label, value, baseline, change in rows
+            ),
+            *(f"  {heading}: {listed}" for heading, listed in changed),
+        ]
+    )
 
 
 __all__ = (
@@ -1126,6 +1176,7 @@ __all__ = (
     "TestSuitesFactory",
     "canned_tool_result",
     "comparison_report",
+    "comparison_summary",
     "current_environment",
     "mockable",
     "play_case",
