@@ -298,6 +298,11 @@ def test_run(
         min=1,
         help="Play only the first N cases of each suite, or of the ones --case names",
     ),
+    baseline: Optional[str] = typer.Option(
+        None,
+        "--baseline",
+        help="Compare each run with the newest fully scored run whose candidate starts with this, such as main-",
+    ),
 ):
     """Run test suites through .judgment/run.py.
 
@@ -308,13 +313,23 @@ def test_run(
     With --harbor, each case runs in a fresh container built from the
     Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
 
+    With --baseline, each suite's report adds a table of the pass rate and
+    each metric against that run, and the cases whose outcome changed.
+
     Exits 1 if a case fails, and 2 if the suites could not be run.
     """
     from judgeval.testing import _harbor, _runner
 
     with _exit_2_on_error():
         failures = (_harbor if harbor else _runner).run_suites(
-            Path.cwd(), suites, candidate, retry_failures, concurrency, cases, limit
+            Path.cwd(),
+            suites,
+            candidate,
+            retry_failures,
+            concurrency,
+            cases,
+            limit,
+            baseline,
         )
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)
