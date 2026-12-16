@@ -171,6 +171,7 @@ def run_suites(
     concurrency: int,
     cases: Sequence[str] = (),
     limit: Optional[int] = None,
+    baseline: Optional[str] = None,
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``, one container per case.
 
@@ -203,7 +204,7 @@ def run_suites(
         + ["--jobs-dir", str(work / "jobs"), "--n-concurrent", str(concurrency)]
     )
     play = partial(play_run, client, harbor_run, tasks, image, variables)
-    run_options = _run_options(candidate)
+    run_options = _run_options(candidate, baseline)
 
     failures = 0
     for suite_id, name, case_filter in selected:
@@ -225,7 +226,10 @@ def run_suites(
                     case_filter=case_filter,
                 ),
             )
-        markdown, text, failed = report_suite(client, suite_id, name, results, links)
+        compared = run_id if baseline else None
+        markdown, text, failed = report_suite(
+            client, suite_id, name, results, links, compared
+        )
         _emit(markdown, text)
         failures += failed
     return failures

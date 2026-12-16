@@ -24,6 +24,7 @@ import os
 import re
 import runpy
 import sys
+import textwrap
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -49,6 +50,8 @@ from judgeval.testing import (
     RunCase,
     RunStage,
     StartedCase,
+    comparison_report,
+    comparison_summary,
     play_case,
 )
 
@@ -413,9 +416,22 @@ def report_suite(
     name: str,
     results: List[CaseResult],
     links: List[Link],
+    compared_run_id: Optional[str] = None,
 ) -> Tuple[str, str, int]:
-    """Returns a suite's Markdown report, its plain summary and how many cases failed."""
+    """Returns a suite's Markdown report, its plain summary and how many cases failed.
+
+    With ``compared_run_id``, the report also compares that run with the
+    baseline it started with.
+    """
     failures = sum(result["passed"] is False for result in results)
+    comparison = None
+    if compared_run_id is not None:
+        baseline_id = client.test_runs.get(compared_run_id)["baseline_run_id"]
+        if baseline_id is not None:
+            comparison = client.test_runs.compare(compared_run_id)
+    changed = comparison and (
+        comparison["newly_failing"] or comparison["newly_passing"]
+    )
     case_names = (
         {
             case["case_id"]: case["name"]
@@ -424,14 +440,20 @@ def report_suite(
             )
             if case.get("name")
         }
-        if failures
+        if failures or changed
         else {}
     )
-    return (
-        report(name, results, case_names, links),
-        summary(name, results, case_names, links),
-        failures,
-    )
+    markdown = report(name, results, case_names, links)
+    text = summary(name, results, case_names, links)
+    if comparison is not None:
+        baseline_url = run_url(client, suite_id, comparison["baseline_run_id"])
+        markdown += "\n\n" + comparison_report(comparison, baseline_url, case_names)
+        compared = comparison_summary(comparison, baseline_url, case_names)
+        text += "\n" + textwrap.indent(compared, "  ")
+    elif compared_run_id is not None:
+        markdown += "\n\nNo baseline run to compare with yet."
+        text += "\n  No baseline run to compare with yet."
+    return markdown, text, failures
 
 
 def run_suite(
@@ -469,7 +491,9 @@ def run_suite(
             links,
             lambda failed: play(f"{name}, retry of failed cases", failed),
         )
-    return report_suite(client, suite_id, name, results, links)
+    # The retry runs only the failed cases, so the first run is the one to compare.
+    compared = run_id if run_options.get("baseline") else None
+    return report_suite(client, suite_id, name, results, links, compared)
 
 
 def _emit(markdown: str, text: str) -> None:
@@ -505,13 +529,16 @@ def _load_traced_run(root: Path, project: str) -> RunCase:
     return run_case
 
 
-def _run_options(candidate: Optional[str]) -> Dict[str, Any]:
-    """What a run records about what is being tested and what started it."""
+def _run_options(
+    candidate: Optional[str], baseline: Optional[str] = None
+) -> Dict[str, Any]:
+    """What a run records about what is being tested, what started it and what to compare it with."""
     meta = ci_metadata()
     return {
         "candidate": candidate or meta.get("sha"),
         "candidate_meta": meta,
         "trigger": "ci" if os.getenv("CI", "").lower() in ("true", "1") else "manual",
+        **({"baseline": {"candidate_prefix": baseline}} if baseline else {}),
     }
 
 
@@ -523,17 +550,19 @@ def run_suites(
     concurrency: int,
     cases: Sequence[str] = (),
     limit: Optional[int] = None,
+    baseline: Optional[str] = None,
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``. Returns how many cases failed.
 
     ``cases`` and ``limit`` play only some of each suite's cases: see ``select_cases``.
+    ``baseline`` compares each run with the newest run whose candidate starts with it.
     """
     from judgeval import Judgeval
 
     project, wanted = _wanted_suites(root, suites)
     run_case = _load_traced_run(root, project)
     client = Judgeval(project_name=project)
-    run_options = {**_run_options(candidate), "max_concurrency": concurrency}
+    run_options = {**_run_options(candidate, baseline), "max_concurrency": concurrency}
     failures = 0
     for suite_id, name, case_filter in select_suites(client, wanted, cases, limit):
         # Reported as each suite finishes, so a later suite's error loses nothing.
