@@ -203,19 +203,20 @@ class TestVersionsAndDelete:
 
 
 class TestDatasetEntrySerialization:
-    def test_example_to_dataset_entry_lifts_reserved_keys(self):
-        example = Example.create(input="q")
-        entry = example_to_dataset_entry(example)
-        assert entry["example_id"] == example.example_id
-        assert entry["created_at"] == example.created_at
-        assert entry["input"] == "q"
-        assert "name" not in entry
-
-    def test_example_to_dataset_entry_passes_trace_column_string(self):
-        example = Example.create(question="q", transcript="trace-1")
-        entry = example_to_dataset_entry(example)
-        assert entry["transcript"] == "trace-1"
-        assert entry["question"] == "q"
+    def test_example_to_dataset_entry_nests_columns_under_data(self):
+        example = Example.create(
+            question="q", transcript="trace-1", name="n", metadata={"k": 1}
+        )
+        assert example_to_dataset_entry(example) == {
+            "example_id": example.example_id,
+            "created_at": example.created_at,
+            "data": {
+                "question": "q",
+                "transcript": "trace-1",
+                "name": "n",
+                "metadata": {"k": 1},
+            },
+        }
 
     def test_example_from_dataset_entry_nested_data(self):
         entry = {

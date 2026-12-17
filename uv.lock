@@ -1814,6 +1814,9 @@ dependencies = [
 monty = [
     { name = "pydantic-monty" },
 ]
+parquet = [
+    { name = "pyarrow" },
+]
 s3 = [
     { name = "boto3" },
 ]
@@ -1854,12 +1857,13 @@ requires-dist = [
     { name = "opentelemetry-sdk", specifier = ">=1.36.0" },
     { name = "packaging", specifier = ">=25.0" },
     { name = "pathspec", specifier = ">=1.0.4" },
+    { name = "pyarrow", marker = "extra == 'parquet'", specifier = ">=14.0.1" },
     { name = "pydantic-monty", marker = "extra == 'monty'", specifier = "==1.6.0" },
     { name = "requests", specifier = ">=2.0" },
     { name = "typer", specifier = ">=0.9.0" },
     { name = "typing-extensions", specifier = ">=4.5.0" },
 ]
-provides-extras = ["s3", "monty"]
+provides-extras = ["s3", "parquet", "monty"]
 
 [package.metadata.requires-dev]
 dev = [

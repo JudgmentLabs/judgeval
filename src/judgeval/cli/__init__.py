@@ -72,6 +72,16 @@ test_app.add_typer(
 )
 
 
+dataset_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    rich_markup_mode=None,
+)
+
+app.add_typer(
+    dataset_app, name="dataset", help="Upload tables and their files as datasets"
+)
+
 keys_app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
@@ -159,6 +169,108 @@ def keys_claim(
             "Other keys in it may belong to that organization.",
             err=True,
         )
+
+
+@dataset_app.command("upload")
+def dataset_upload(
+    source: str = typer.Argument(
+        help="A .csv, .tsv, .json, .jsonl or .parquet table: a local path, s3:// URL or https:// URL"
+    ),
+    name: str = typer.Option(..., "--name", "-n", help="The new dataset's name"),
+    project_name: Optional[str] = typer.Option(
+        None,
+        "--project",
+        "-p",
+        help="Project name; defaults to the one .judgment/judgment.json names",
+    ),
+    file_columns: list[str] = typer.Option(
+        [],
+        "--file-column",
+        "-f",
+        help="A column of s3://, https:// or local file links to copy into Judgment; repeat for each",
+    ),
+    inline_file_columns: list[str] = typer.Option(
+        [],
+        "--inline-file-column",
+        help="A column whose content, such as a JSON trajectory, is stored as one file per cell; repeat for each",
+    ),
+    name_column: Optional[str] = typer.Option(
+        None,
+        "--name-column",
+        help="A column whose value names each row's inline files, such as sample_id for <sample_id>.json",
+    ),
+    source_columns: bool = typer.Option(
+        True,
+        "--source-columns/--no-source-columns",
+        help="Keep each file column's original link in a <column>_source column",
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Replace a dataset of the same name"
+    ),
+    concurrency: int = typer.Option(
+        8, "--concurrency", min=1, help="How many files to read and store at a time"
+    ),
+):
+    """Create a dataset from a table, copying the files it names into Judgment.
+
+    s3:// links, and an s3:// table, are read here with your own AWS
+    credentials (pip install 'judgeval[s3]'); Parquet needs
+    'judgeval[parquet]'. Judgment never reads your buckets, and the dataset
+    keeps no link to them: each file is copied once, and identical files are
+    stored once.
+
+    Exits 1 if some files could not be stored (their cells are left empty
+    and listed), and 2 if the dataset could not be created.
+    """
+    from judgeval import Judgeval
+    from judgeval.testing._runner import RunnerError, load_config
+
+    try:
+        if not project_name:
+            project_name, _ = load_config(Path.cwd())
+        client = Judgeval(project_name=project_name)
+        result = client.datasets.upload_table(
+            source,
+            name,
+            file_columns=file_columns,
+            inline_file_columns=inline_file_columns,
+            name_column=name_column,
+            source_columns=source_columns,
+            overwrite=overwrite,
+            concurrency=concurrency,
+        )
+    except RunnerError:
+        typer.echo(
+            "Error: pass --project, or run this where .judgment/judgment.json is.",
+            err=True,
+        )
+        raise typer.Exit(2)
+    except (
+        ValueError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        JudgmentAPIError,
+    ) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(2)
+    if result is None:
+        typer.echo(f"Error: project '{project_name}' was not found.", err=True)
+        raise typer.Exit(2)
+    typer.echo(
+        f"Created dataset '{name}': {result.rows} rows, {result.files} files stored."
+    )
+    for failure in result.failures:
+        typer.echo(
+            f"Row {failure.row}, {failure.column}: {failure.source}: {failure.error}",
+            err=True,
+        )
+    if result.failures:
+        typer.echo(
+            f"{len(result.failures)} file(s) could not be stored; their cells are empty.",
+            err=True,
+        )
+        raise typer.Exit(1)
 
 
 def _stdin_is_a_terminal() -> bool:
