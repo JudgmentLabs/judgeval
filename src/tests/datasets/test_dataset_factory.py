@@ -105,7 +105,7 @@ class TestDatasetFactoryCreate:
         )
         payload = client.post_projects_datasets.call_args.kwargs["payload"]
         assert len(payload["examples"]) == 1
-        assert payload["examples"][0]["input"] == "q"
+        assert payload["examples"][0]["data"] == {"input": "q", "output": "a"}
         assert payload["examples"][0]["example_id"] == examples[0].example_id
 
     def test_create_without_schema_or_examples_raises(self):

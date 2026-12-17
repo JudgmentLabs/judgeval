@@ -40,17 +40,17 @@ def _batch_examples(
 def example_to_dataset_entry(example: Example) -> Dict[str, Any]:
     """Serialize an `Example` into the dataset example payload shape.
 
-    The example's custom properties become the example data fields;
-    `example_id` and `created_at` are lifted to the top level. For a
-    trace-typed column (declared `{"type": "trace"}` in the dataset
-    schema), set the field to the trace id string.
+    The example's custom properties are nested under `data`, beside
+    `example_id` and `created_at`, so a column may have any name, even one
+    the server reads at the top level such as `name` or `metadata`. For a
+    trace-typed column (declared `{"type": "trace"}` in the dataset schema),
+    set the field to the trace id string.
     """
-    entry: Dict[str, Any] = {
+    return {
         "example_id": example.example_id,
         "created_at": example.created_at,
+        "data": dict(example._properties),
     }
-    entry.update(example._properties)
-    return entry
 
 
 def example_from_dataset_entry(entry: Mapping[str, Any]) -> Example:

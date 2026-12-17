@@ -513,6 +513,45 @@ class JudgmentSyncClient:
             payload,
         )
 
+    # The dataset object upload routes are hidden from the public spec while
+    # they sit behind the tests_redesign flag, so they have no generated models.
+    def post_projects_dataset_objects_uploads(
+        self, project_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/dataset-objects/uploads",
+                self.base_url,
+            ),
+            payload,
+        )
+
+    def post_projects_dataset_objects_uploads_complete(
+        self, project_id: str, upload_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/dataset-objects/uploads/{encode_path_segment(upload_id)}/complete",
+                self.base_url,
+            ),
+            payload,
+        )
+
+    def put_upload_url(
+        self, upload_url: str, content: bytes, content_type: str
+    ) -> None:
+        """PUT bytes to a signed storage URL, which carries its own authorization."""
+        r = self.client.put(
+            upload_url,
+            content=content,
+            headers={"Content-Type": content_type},
+            timeout=300,
+        )
+        if r.status_code >= 400:
+            raise JudgmentAPIError(r.status_code, r.text, r)
+
 
 __all__ = [
     "JudgmentSyncClient",
