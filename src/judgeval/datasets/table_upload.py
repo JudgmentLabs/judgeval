@@ -493,9 +493,11 @@ def _row_references(
             nullable = True
             continue
         # A CSV column that mixes single keys and JSON lists stays text, so a
-        # list is read from each cell on its own.
-        if isinstance(cell, str) and isinstance(_json_container(cell), list):
-            cell = json.loads(cell)
+        # list is read from each cell on its own, unless the text is itself a key.
+        if isinstance(cell, str) and cell not in row_ids:
+            parsed = _json_container(cell)
+            if isinstance(parsed, list):
+                cell = parsed
         keys = cell if isinstance(cell, list) else [cell]
         ids = []
         for key in keys:
