@@ -6,6 +6,8 @@ copied into Judgment's storage, and its cell becomes the stored object's id.
 Columns named as inline file columns hold the content itself, such as a JSON
 trajectory, which is stored as one file per cell so rows stay small. Judgment
 never reads the caller's buckets, and the dataset keeps no link to them.
+Columns named as row columns hold keys of rows in another dataset of the
+project, such as gold sample IDs, and become references to those rows.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
 from judgeval.data.example import Example
@@ -439,6 +441,56 @@ def _column_schema(values: Sequence[Any]) -> Dict[str, Any]:
     return schema
 
 
+def _row_references(
+    factory: Any,
+    rows: List[Dict[str, Any]],
+    column: str,
+    dataset: str,
+    key_column: str,
+) -> Dict[str, Any]:
+    """Replace a column's keys with the IDs of the rows of `dataset` whose
+    `key_column` holds them, and return the column's schema.
+
+    A cell may hold one key or a list of keys; an empty cell stays null.
+
+    Raises:
+        ValueError: If the dataset is missing, a key names no row, or names
+            several.
+    """
+    target = factory.get(dataset)
+    if target is None or not target.dataset_id:
+        raise ValueError(f"Dataset '{dataset}' was not found.")
+    row_ids: Dict[str, List[str]] = {}
+    for example in target.examples or []:
+        key = example._properties.get(key_column)
+        if key not in (None, "") and example.example_id:
+            row_ids.setdefault(str(key), []).append(example.example_id)
+
+    nullable = False
+    for row in rows:
+        cell = row[column]
+        if cell in ("", None):
+            row[column] = None
+            nullable = True
+            continue
+        keys = cell if isinstance(cell, list) else [cell]
+        ids = []
+        for key in keys:
+            matches = row_ids.get(str(key), [])
+            if len(matches) != 1:
+                problem = "no row" if not matches else f"{len(matches)} rows"
+                raise ValueError(
+                    f"'{key}' in column '{column}' names {problem} of "
+                    f"dataset '{dataset}' by {key_column}."
+                )
+            ids.append(matches[0])
+        row[column] = ids
+    schema: Dict[str, Any] = {"type": "dataset_rows", "dataset_id": target.dataset_id}
+    if nullable:
+        schema["nullable"] = True
+    return schema
+
+
 def upload_table(
     client: JudgmentSyncClient,
     project_id: str,
@@ -448,6 +500,7 @@ def upload_table(
     *,
     file_columns: Sequence[str] = (),
     inline_file_columns: Sequence[str] = (),
+    row_columns: Optional[Mapping[str, Tuple[str, str]]] = None,
     name_column: Optional[str] = None,
     source_columns: bool = True,
     overwrite: bool = False,
@@ -462,9 +515,11 @@ def upload_table(
 
     rows = read_table(source)
     columns = list(rows[0])
+    row_columns = dict(row_columns or {})
     for column in [
         *file_columns,
         *inline_file_columns,
+        *row_columns,
         *([name_column] if name_column else []),
     ]:
         if column not in columns:
@@ -473,6 +528,11 @@ def upload_table(
     if overlap:
         raise ValueError(
             f"'{sorted(overlap)[0]}' cannot be both a file and an inline file column."
+        )
+    file_overlap = (set(file_columns) | set(inline_file_columns)) & set(row_columns)
+    if file_overlap:
+        raise ValueError(
+            f"'{sorted(file_overlap)[0]}' cannot be both a file and a row column."
         )
     source_names = {
         column: f"{column}_source" for column in file_columns if source_columns
@@ -495,6 +555,12 @@ def upload_table(
             f"Dataset '{name}' is used by {int(existing.test_config_count)} test "
             "config(s), so it cannot be replaced. Upload under another name."
         )
+
+    # Resolve row references before storing any file, so a bad key fails fast.
+    row_schemas = {
+        column: _row_references(factory, rows, column, dataset, key_column)
+        for column, (dataset, key_column) in row_columns.items()
+    }
 
     labels = [
         str(row[name_column])
@@ -590,6 +656,8 @@ def upload_table(
             properties[column] = {"type": "file"}
             if any(value is None for value in values):
                 properties[column]["nullable"] = True
+        elif column in row_schemas:
+            properties[column] = row_schemas[column]
         else:
             properties[column] = _column_schema(values)
 

@@ -69,6 +69,17 @@ class FakeJudgment:
         }
         return {"dataset_id": payload["name"]}
 
+    def get_projects_datasets_by_dataset_identifier(
+        self, project_id, dataset_identifier
+    ):
+        dataset = self.datasets[dataset_identifier]
+        return {
+            "dataset_id": f"id-{dataset_identifier}",
+            "name": dataset_identifier,
+            "schema": dataset["schema"],
+            "examples": dataset["examples"],
+        }
+
     def post_projects_datasets_by_dataset_identifier_examples(
         self, project_id, dataset_identifier, payload
     ):
@@ -241,3 +252,45 @@ def test_refused_uploads_stop_before_the_dataset_is_created(tmp_path):
             str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
         )
     assert api.datasets == {}
+
+
+def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
+    api = FakeJudgment(existing=("corpus",))
+    api.datasets["corpus"]["examples"] = [
+        {"example_id": f"row-{key}", "data": {"sample_id": key}}
+        for key in ("t1", "t2", "t3")
+    ]
+    (tmp_path / "questions.jsonl").write_text(
+        '{"question": "q1", "gold": ["t1", "t3"]}\n'
+        '{"question": "q2", "gold": "t2"}\n'
+        '{"question": "q3", "gold": null}\n'
+    )
+    factory = DatasetFactory(api, "p1", "proj")
+
+    factory.upload_table(
+        str(tmp_path / "questions.jsonl"),
+        "questions",
+        row_columns={"gold": ("corpus", "sample_id")},
+    )
+    (tmp_path / "unknown.jsonl").write_text('{"question": "q4", "gold": ["t9"]}\n')
+    with pytest.raises(ValueError) as unknown:
+        factory.upload_table(
+            str(tmp_path / "unknown.jsonl"),
+            "unknown",
+            row_columns={"gold": ("corpus", "sample_id")},
+        )
+
+    assert api.datasets["questions"]["schema"]["properties"]["gold"] == {
+        "type": "dataset_rows",
+        "dataset_id": "id-corpus",
+        "nullable": True,
+    }
+    assert [row["gold"] for row in _rows(api, "questions")] == [
+        ["row-t1", "row-t3"],
+        ["row-t2"],
+        None,
+    ]
+    assert str(unknown.value) == (
+        "'t9' in column 'gold' names no row of dataset 'corpus' by sample_id."
+    )
+    assert "unknown" not in api.datasets
