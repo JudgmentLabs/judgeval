@@ -19,12 +19,13 @@ import json
 import math
 import mimetypes
 import os
+import posixpath
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from judgeval.data.example import Example
 from judgeval.datasets.dataset import Dataset
@@ -125,9 +126,15 @@ def read_table(source: str) -> List[Dict[str, Any]]:
 
 
 def _parse_delimited(text: str, delimiter: str) -> List[Dict[str, Any]]:
+    # The csv module's default field limit (128 KiB) is below what an inline
+    # file column may hold. The limit is process-wide, so only ever raise it.
+    csv.field_size_limit(max(csv.field_size_limit(), 2 * DATASET_OBJECT_MAX_BYTES))
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     # A column with no name, such as the index pandas writes, is dropped.
     columns = [name for name in reader.fieldnames or [] if name]
+    repeated = next((name for name in columns if columns.count(name) > 1), None)
+    if repeated is not None:
+        raise ValueError(f"The header names column '{repeated}' more than once.")
     cells = [row for row in reader if any(row.values())]
     converters = {
         name: _cell_converter([row.get(name) or "" for row in cells])
@@ -282,17 +289,42 @@ def _read_http(link: str, cap: Optional[int]) -> _Content:
         )
 
 
-def _read_link(link: str, base_dir: str) -> _Content:
-    if link.startswith("s3://"):
-        return _read_s3(link, DATASET_OBJECT_MAX_BYTES)
-    if link.startswith(("https://", "http://")):
-        return _read_http(link, DATASET_OBJECT_MAX_BYTES)
-    path = os.path.join(base_dir, os.path.expanduser(link))
-    size = os.path.getsize(path)
+def _resolve_link(link: str, source: str) -> str:
+    """Where a link in the table at `source` points.
+
+    A relative link is resolved against the table's own location, so a
+    remote table never reads files on this machine.
+    """
+    if link.startswith(("s3://", "https://", "http://")):
+        return link
+    if "://" in link:
+        raise ValueError("Links must be s3://, https:// or a path")
+    if source.startswith(("https://", "http://")):
+        return urljoin(source, link)
+    if source.startswith("s3://"):
+        parsed = urlparse(source)
+        key = posixpath.normpath(
+            posixpath.join(posixpath.dirname(parsed.path.lstrip("/")), link)
+        )
+        if key.startswith("..") or link.startswith("/"):
+            raise ValueError("A path in an S3 table must stay inside its bucket")
+        return f"s3://{parsed.netloc}/{key}"
+    return os.path.join(
+        os.path.dirname(os.path.abspath(source)), os.path.expanduser(link)
+    )
+
+
+def _read_link(link: str, source: str) -> _Content:
+    resolved = _resolve_link(link, source)
+    if resolved.startswith("s3://"):
+        return _read_s3(resolved, DATASET_OBJECT_MAX_BYTES)
+    if resolved.startswith(("https://", "http://")):
+        return _read_http(resolved, DATASET_OBJECT_MAX_BYTES)
+    size = os.path.getsize(resolved)
     if size > DATASET_OBJECT_MAX_BYTES:
         raise _too_large(size)
-    with open(path, "rb") as handle:
-        filename = os.path.basename(path)
+    with open(resolved, "rb") as handle:
+        filename = os.path.basename(resolved)
         return _Content(handle.read(), filename, _content_type(filename, None))
 
 
@@ -407,6 +439,12 @@ def upload_table(
     ]:
         if column not in columns:
             raise ValueError(f"{source} has no column '{column}'.")
+    reserved = [c for c in ("example_id", "created_at") if c in columns]
+    if reserved:
+        raise ValueError(
+            f"{source} has a column '{reserved[0]}', which Judgment sets on "
+            "every example; rename it."
+        )
     overlap = set(file_columns) & set(inline_file_columns)
     if overlap:
         raise ValueError(
@@ -428,9 +466,6 @@ def upload_table(
             f"Dataset '{name}' already exists. Pass overwrite=True to replace it."
         )
 
-    base_dir = (
-        os.path.dirname(os.path.abspath(source)) if "://" not in source else os.getcwd()
-    )
     labels = [
         str(row[name_column])
         if name_column and row[name_column] is not None
@@ -451,7 +486,7 @@ def upload_table(
                 row[column] = None
                 continue
             key = ("link", str(link))
-            jobs.setdefault(key, partial(_read_link, str(link), base_dir))
+            jobs.setdefault(key, partial(_read_link, str(link), source))
             cells.append((index, column, key))
         for column in inline_file_columns:
             value = row[column]

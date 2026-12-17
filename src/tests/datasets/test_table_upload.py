@@ -137,14 +137,16 @@ def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
                 json.dumps({"steps": [{"role": "user", "content": "hi"}]}),
                 json.dumps({"steps": []}),
             ],
-            "screenshot": ["s3://media/shots/t1.png", "s3://media/shots/t2.png"],
+            # Relative to the table's own S3 folder; a remote table can
+            # never name a file on this machine.
+            "screenshot": ["shots/t1.png", "/etc/passwd"],
         }
     )
     buffer = io.BytesIO()
     pq.write_table(table, buffer)
     objects = {
         ("bench", "corpus.parquet"): buffer.getvalue(),
-        ("media", "shots/t1.png"): b"shot-1",
+        ("bench", "shots/t1.png"): b"shot-1",
     }
 
     class FakeS3:
@@ -172,7 +174,7 @@ def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
 
     assert result is not None
     assert [(f.row, f.source, f.error) for f in result.failures] == [
-        (2, "s3://media/shots/t2.png", "AccessDenied")
+        (2, "/etc/passwd", "A path in an S3 table must stay inside its bucket")
     ]
     assert api.datasets["corpus"]["schema"]["properties"] == {
         "sample_id": {"type": "string"},
@@ -200,3 +202,25 @@ def test_existing_dataset_is_refused_before_any_file_is_stored(tmp_path):
             str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
         )
     assert api.objects == {}
+
+
+def test_csv_inline_cell_larger_than_the_csv_module_default_is_stored(tmp_path):
+    trajectory = json.dumps({"steps": ["x" * 200_000]})
+    (tmp_path / "corpus.csv").write_text(
+        "sample_id,trajectory\n" + 't1,"' + trajectory.replace('"', '""') + '"\n'
+    )
+    api = FakeJudgment()
+
+    DatasetFactory(api, "p1", "proj").upload_table(
+        str(tmp_path / "corpus.csv"),
+        "corpus",
+        inline_file_columns=["trajectory"],
+        name_column="sample_id",
+    )
+
+    [row] = _rows(api, "corpus")
+    assert api.stored(row["trajectory"]) == (
+        "t1.json",
+        "application/json",
+        trajectory.encode(),
+    )
