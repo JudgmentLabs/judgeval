@@ -28,6 +28,9 @@ dependencies = [
     "pathspec>=1.0.4",
     "packaging>=25.0",
     "typing-extensions>=4.5.0",
+    "pyyaml>=6.0",
+    "pydantic>=2.0",
+    "rich>=13.0",
 ]
 
 [project.urls]

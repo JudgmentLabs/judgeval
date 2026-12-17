@@ -81,13 +81,17 @@ class Example:
 
     def to_dict(self) -> APIExample:
         """Serialize the example to a dictionary suitable for the API."""
-        result: APIExample = {
-            "example_id": self.example_id,
-            "created_at": self.created_at,
-            "name": self.name,
-        }
-        for key, value in self._properties.items():
-            result[key] = value  # type: ignore[literal-required]
+        # The example's own ID and timestamp win over a column of the same name.
+        result: APIExample = {**self._properties}  # type: ignore[typeddict-item]
+        result["example_id"] = self.example_id
+        result["created_at"] = self.created_at
+        # The API takes a string name, so only a string column stands in.
+        prop_name = self._properties.get("name")
+        result["name"] = (
+            self.name
+            if self.name is not None
+            else (prop_name if isinstance(prop_name, str) else None)
+        )
         return result
 
     @property
