@@ -114,7 +114,11 @@ def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path)
     }
     rows = _rows(api, "cases")
     [object_id] = api.objects
-    assert api.stored(object_id) == ("a.png", "image/png", b"png-a")
+    # Both links hold the same bytes, stored once under whichever name was
+    # read first.
+    filename, content_type, content = api.stored(object_id)
+    assert filename in ("a.png", "copy.png")
+    assert (content_type, content) == ("image/png", b"png-a")
     assert [(r["score"], r["image"], r["image_source"]) for r in rows] == [
         (1, object_id, "images/a.png"),
         (2.5, object_id, "images/a.png"),
