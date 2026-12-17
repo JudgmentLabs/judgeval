@@ -52,7 +52,7 @@ class TestDatasetBasics:
 
 class TestDatasetSave:
     def test_save_as_json(self):
-        examples = [Example.create(input="q", output="a")]
+        examples = [Example.create(input="q", output="a", example_id=42)]
         ds = _make_dataset(examples)
         with tempfile.TemporaryDirectory() as d:
             ds.save_as("json", d, save_name="out")
@@ -60,8 +60,15 @@ class TestDatasetSave:
             assert os.path.exists(path)
             with open(path) as f:
                 data = json.load(f)
-            assert "examples" in data
-            assert data["examples"][0]["input"] == "q"
+            assert data["examples"] == [
+                {
+                    "input": "q",
+                    "output": "a",
+                    "example_id": 42,
+                    "created_at": examples[0].created_at,
+                    "name": None,
+                }
+            ]
 
     def test_save_as_yaml(self):
         import yaml

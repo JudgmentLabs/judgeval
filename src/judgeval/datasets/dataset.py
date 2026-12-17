@@ -410,7 +410,17 @@ class Dataset:
         file_name = save_name or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         complete_path = os.path.join(dir_path, f"{file_name}.{file_type}")
 
-        examples_data = [e.to_dict() for e in self.examples] if self.examples else []
+        # An export keeps every column as stored, even one named like the
+        # row's own metadata.
+        examples_data = [
+            {
+                "example_id": e.example_id,
+                "created_at": e.created_at,
+                "name": e.name,
+                **e.properties,
+            }
+            for e in self.examples or []
+        ]
 
         if file_type == "json":
             serialized = dump_json({"examples": examples_data}, indent=2)
