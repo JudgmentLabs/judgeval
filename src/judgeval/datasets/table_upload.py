@@ -98,7 +98,12 @@ def read_table(source: str) -> List[Dict[str, Any]]:
     Raises:
         ValueError: If the format is unknown or the table has no rows.
     """
-    path = urlparse(source).path if "://" in source else source
+    if source.startswith("s3://"):
+        path = _s3_location(source)[1]
+    elif "://" in source:
+        path = urlparse(source).path
+    else:
+        path = source
     extension = os.path.splitext(path.lower())[1]
     if extension not in TABLE_EXTENSIONS:
         raise ValueError(
@@ -264,14 +269,20 @@ def _too_large(size: int) -> ValueError:
     return ValueError(f"{size} bytes is larger than the 25 MiB a file may hold")
 
 
+def _s3_location(link: str) -> Tuple[str, str]:
+    """The bucket and key of an s3:// link. S3 keys are not URL-encoded, so
+    `#`, `?` and `%` are part of the key, not URL syntax."""
+    bucket, _, key = link[len("s3://") :].partition("/")
+    return bucket, key
+
+
 def _read_s3(link: str, cap: Optional[int] = None) -> _Content:
-    parsed = urlparse(link)
-    key = parsed.path.lstrip("/")
-    response = _s3().get_object(Bucket=parsed.netloc, Key=key)
+    bucket, key = _s3_location(link)
+    response = _s3().get_object(Bucket=bucket, Key=key)
     if cap is not None and response["ContentLength"] > cap:
         response["Body"].close()
         raise _too_large(response["ContentLength"])
-    filename = os.path.basename(key) or parsed.netloc
+    filename = os.path.basename(key) or bucket
     return _Content(
         response["Body"].read(),
         filename,
@@ -299,6 +310,14 @@ def _read_http(link: str, cap: Optional[int]) -> _Content:
         )
 
 
+def _without_query(link: str) -> str:
+    """A web link without its query and fragment, so a presigned URL's
+    signature is not kept in the dataset."""
+    if link.startswith(("https://", "http://")):
+        return link.split("#", 1)[0].split("?", 1)[0]
+    return link
+
+
 def _resolve_link(link: str, source: str) -> str:
     """Where a link in the table at `source` points.
 
@@ -315,13 +334,11 @@ def _resolve_link(link: str, source: str) -> str:
             raise ValueError("A link in a web table must be a web address")
         return resolved
     if source.startswith("s3://"):
-        parsed = urlparse(source)
-        key = posixpath.normpath(
-            posixpath.join(posixpath.dirname(parsed.path.lstrip("/")), link)
-        )
+        bucket, table_key = _s3_location(source)
+        key = posixpath.normpath(posixpath.join(posixpath.dirname(table_key), link))
         if key.startswith("..") or link.startswith("/"):
             raise ValueError("A path in an S3 table must stay inside its bucket")
-        return f"s3://{parsed.netloc}/{key}"
+        return f"s3://{bucket}/{key}"
     return os.path.join(
         os.path.dirname(os.path.abspath(source)), os.path.expanduser(link)
     )
@@ -494,7 +511,9 @@ def upload_table(
         for column in file_columns:
             link = row[column]
             if source_columns:
-                row[source_names[column]] = link if link not in ("", None) else None
+                row[source_names[column]] = (
+                    _without_query(str(link)) if link not in ("", None) else None
+                )
             if link in ("", None):
                 row[column] = None
                 continue
@@ -589,6 +608,7 @@ def upload_table(
     if dataset is None:
         raise ValueError(f"Project '{project_name}' was not found.")
     dataset.add_examples(examples, batch_size=batch_size)
+    dataset.examples = examples
     return UploadResult(
         dataset=dataset, rows=len(rows), files=store.stored, failures=failures
     )

@@ -143,14 +143,15 @@ def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
             ],
             # Relative to the table's own S3 folder; a remote table can
             # never name a file on this machine.
-            "screenshot": ["shots/t1.png", "/etc/passwd"],
+            "screenshot": ["shots/t1#v2.png", "/etc/passwd"],
         }
     )
     buffer = io.BytesIO()
     pq.write_table(table, buffer)
     objects = {
         ("bench", "corpus.parquet"): buffer.getvalue(),
-        ("bench", "shots/t1.png"): b"shot-1",
+        ("bench", "shots/t1#v2.png"): b"shot-1",
+        ("bench", "shots/t1"): b"wrong object",
     }
 
     class FakeS3:
@@ -192,7 +193,7 @@ def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
         "application/json",
         table["trajectory"][0].as_py().encode(),
     )
-    assert api.stored(first["screenshot"]) == ("t1.png", "image/png", b"shot-1")
+    assert api.stored(first["screenshot"]) == ("t1#v2.png", "image/png", b"shot-1")
     assert second["screenshot"] is None
 
 
