@@ -85,8 +85,12 @@ class Example:
         result: APIExample = {**self._properties}  # type: ignore[typeddict-item]
         result["example_id"] = self.example_id
         result["created_at"] = self.created_at
+        # The API takes a string name, so only a string column stands in.
+        prop_name = self._properties.get("name")
         result["name"] = (
-            self.name if self.name is not None else self._properties.get("name")
+            self.name
+            if self.name is not None
+            else (prop_name if isinstance(prop_name, str) else None)
         )
         return result
 

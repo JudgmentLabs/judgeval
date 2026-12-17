@@ -73,6 +73,7 @@ class TestDatasetFactoryGet:
             "created_at": "2024-01-01",
         }
         assert Example.create(name="made here").to_dict()["name"] == "made here"
+        assert Example.create(name=42).to_dict()["name"] is None
 
     def test_get_missing_project_id_returns_none(self):
         factory, _ = _make_factory(project_id=None)
