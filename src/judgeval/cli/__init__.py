@@ -245,7 +245,13 @@ def dataset_upload(
             err=True,
         )
         raise typer.Exit(2)
-    except (ValueError, ImportError, OSError, JudgmentAPIError) as error:
+    except (
+        ValueError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        JudgmentAPIError,
+    ) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(2)
     if result is None:

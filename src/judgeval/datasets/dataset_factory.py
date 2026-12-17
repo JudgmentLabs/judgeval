@@ -47,6 +47,11 @@ DatasetColumnType = Literal[
 DATASET_OBJECT_MAX_BYTES = 25 * 1024 * 1024
 
 
+class DatasetUploadsUnavailableError(RuntimeError):
+    """Judgment refused to start any file upload: the API key cannot upload,
+    or dataset files are not enabled for the organization."""
+
+
 def upload_dataset_object(
     client: JudgmentSyncClient,
     project_id: str,
@@ -68,9 +73,20 @@ def upload_dataset_object(
         raise ValueError(f"{filename} is empty")
     if len(content) > DATASET_OBJECT_MAX_BYTES:
         raise ValueError(f"{filename} is larger than 25 MiB")
-    upload = client.post_projects_dataset_objects_uploads(
-        project_id, {"content_type": content_type, "size_bytes": len(content)}
-    )
+    try:
+        upload = client.post_projects_dataset_objects_uploads(
+            project_id, {"content_type": content_type, "size_bytes": len(content)}
+        )
+    except JudgmentAPIError as error:
+        # Starting an upload depends only on the key and the organization,
+        # never on the file, so these refusals apply to every file.
+        if error.status_code in (401, 403, 404):
+            raise DatasetUploadsUnavailableError(
+                f"Judgment refused file uploads (HTTP {error.status_code}): check "
+                "the API key, and that dataset files are enabled for this "
+                "organization."
+            ) from error
+        raise
     client.put_upload_url(upload["upload_url"], content, content_type)
     completed = client.post_projects_dataset_objects_uploads_complete(
         project_id, upload["upload_id"], {"filename": filename}
@@ -490,6 +506,8 @@ class DatasetFactory:
                 raise ValueError("Pass filename when uploading bytes.")
             content = file
         else:
+            if os.path.getsize(file) > DATASET_OBJECT_MAX_BYTES:
+                raise ValueError(f"{file} is larger than 25 MiB")
             with open(file, "rb") as handle:
                 content = handle.read()
             filename = filename or os.path.basename(os.fspath(file))

@@ -10,13 +10,18 @@ import pyarrow.parquet as pq
 import pytest
 
 from judgeval.datasets import table_upload
-from judgeval.datasets.dataset_factory import DatasetFactory
+from judgeval.datasets.dataset_factory import (
+    DatasetFactory,
+    DatasetUploadsUnavailableError,
+)
+from judgeval.exceptions import JudgmentAPIError
 
 
 class FakeJudgment:
     """The dataset and dataset object routes, kept in memory."""
 
-    def __init__(self, existing: tuple[str, ...] = ()):
+    def __init__(self, existing: tuple[str, ...] = (), uploads_enabled=True):
+        self.uploads_enabled = uploads_enabled
         self.pending: Dict[str, Dict[str, Any]] = {}
         self.objects: Dict[str, Dict[str, Any]] = {}
         self.datasets: Dict[str, Dict[str, Any]] = {
@@ -24,6 +29,8 @@ class FakeJudgment:
         }
 
     def post_projects_dataset_objects_uploads(self, project_id, payload):
+        if not self.uploads_enabled:
+            raise JudgmentAPIError(404, "Not found", None)
         upload_id = str(uuid.uuid4())
         self.pending[upload_id] = dict(payload)
         return {
@@ -74,10 +81,7 @@ class FakeJudgment:
 
 
 def _rows(api: FakeJudgment, name: str) -> List[Dict[str, Any]]:
-    return [
-        {k: v for k, v in example.items() if k not in ("example_id", "created_at")}
-        for example in api.datasets[name]["examples"]
-    ]
+    return [example["data"] for example in api.datasets[name]["examples"]]
 
 
 def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path):
@@ -85,7 +89,7 @@ def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path)
     (tmp_path / "images" / "a.png").write_bytes(b"png-a")
     (tmp_path / "images" / "copy.png").write_bytes(b"png-a")
     (tmp_path / "cases.csv").write_text(
-        "question,score,image\n"
+        "name,score,image\n"
         "first,1,images/a.png\n"
         "second,2.5,images/a.png\n"
         "third,,images/copy.png\n"
@@ -106,7 +110,7 @@ def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path)
     assert api.datasets["cases"]["schema"] == {
         "type": "object",
         "properties": {
-            "question": {"type": "string"},
+            "name": {"type": "string"},
             "score": {"type": "number", "nullable": True},
             "image": {"type": "file", "nullable": True},
             "image_source": {"type": "string", "nullable": True},
@@ -224,3 +228,15 @@ def test_csv_inline_cell_larger_than_the_csv_module_default_is_stored(tmp_path):
         "application/json",
         trajectory.encode(),
     )
+
+
+def test_refused_uploads_stop_before_the_dataset_is_created(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "cases.jsonl").write_text('{"doc": "a.txt"}\n')
+    api = FakeJudgment(uploads_enabled=False)
+
+    with pytest.raises(DatasetUploadsUnavailableError):
+        DatasetFactory(api, "p1", "proj").upload_table(
+            str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
+        )
+    assert api.datasets == {}

@@ -31,6 +31,7 @@ from judgeval.data.example import Example
 from judgeval.datasets.dataset import Dataset
 from judgeval.datasets.dataset_factory import (
     DATASET_OBJECT_MAX_BYTES,
+    DatasetUploadsUnavailableError,
     upload_dataset_object,
 )
 from judgeval.internal.api import JudgmentSyncClient
@@ -103,19 +104,28 @@ def read_table(source: str) -> List[Dict[str, Any]]:
         raise ValueError(
             f"Cannot read {source}: give a {', '.join(TABLE_EXTENSIONS)} file."
         )
-    data = _source_bytes(source)
-    if extension == ".parquet":
-        rows = _parse_parquet(data)
-    elif extension in (".csv", ".tsv"):
-        rows = _parse_delimited(
-            data.decode("utf-8-sig"), "\t" if extension == ".tsv" else ","
-        )
-    elif extension == ".jsonl":
-        rows = [json.loads(line) for line in data.decode().splitlines() if line.strip()]
-    else:
-        rows = json.loads(data)
-        if not isinstance(rows, list):
-            raise ValueError("A JSON file must hold an array of objects.")
+    # Whatever stops the table from being read (a network or S3 error, a
+    # malformed CSV) is reported as the table being unreadable.
+    try:
+        data = _source_bytes(source)
+        if extension == ".parquet":
+            rows = _parse_parquet(data)
+        elif extension in (".csv", ".tsv"):
+            rows = _parse_delimited(
+                data.decode("utf-8-sig"), "\t" if extension == ".tsv" else ","
+            )
+        elif extension == ".jsonl":
+            rows = [
+                json.loads(line) for line in data.decode().splitlines() if line.strip()
+            ]
+        else:
+            rows = json.loads(data)
+            if not isinstance(rows, list):
+                raise ValueError("A JSON file must hold an array of objects.")
+    except (ValueError, ImportError):
+        raise
+    except Exception as error:
+        raise ValueError(f"Cannot read {source}: {error}") from error
     if not rows:
         raise ValueError(f"{source} has no rows.")
     for number, row in enumerate(rows, 1):
@@ -300,7 +310,10 @@ def _resolve_link(link: str, source: str) -> str:
     if "://" in link:
         raise ValueError("Links must be s3://, https:// or a path")
     if source.startswith(("https://", "http://")):
-        return urljoin(source, link)
+        resolved = urljoin(source, link)
+        if not resolved.startswith(("https://", "http://")):
+            raise ValueError("A link in a web table must be a web address")
+        return resolved
     if source.startswith("s3://"):
         parsed = urlparse(source)
         key = posixpath.normpath(
@@ -439,12 +452,6 @@ def upload_table(
     ]:
         if column not in columns:
             raise ValueError(f"{source} has no column '{column}'.")
-    reserved = [c for c in ("example_id", "created_at") if c in columns]
-    if reserved:
-        raise ValueError(
-            f"{source} has a column '{reserved[0]}', which Judgment sets on "
-            "every example; rename it."
-        )
     overlap = set(file_columns) & set(inline_file_columns)
     if overlap:
         raise ValueError(
@@ -461,14 +468,20 @@ def upload_table(
         )
 
     factory = DatasetFactory(client, project_id, project_name)
-    if not overwrite and any(info.name == name for info in factory.list() or []):
+    existing = next((info for info in factory.list() or [] if info.name == name), None)
+    if existing is not None and not overwrite:
         raise ValueError(
             f"Dataset '{name}' already exists. Pass overwrite=True to replace it."
+        )
+    if existing is not None and existing.test_config_count:
+        raise ValueError(
+            f"Dataset '{name}' is used by {int(existing.test_config_count)} test "
+            "config(s), so it cannot be replaced. Upload under another name."
         )
 
     labels = [
         str(row[name_column])
-        if name_column and row[name_column] is not None
+        if name_column and row[name_column] not in (None, "")
         else f"row-{number}"
         for number, row in enumerate(rows, 1)
     ]
@@ -521,6 +534,11 @@ def upload_table(
             }
             for future in as_completed(futures):
                 error = future.exception()
+                if isinstance(error, (ImportError, DatasetUploadsUnavailableError)):
+                    # Every file would fail the same way: stop before any
+                    # dataset is created.
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise error
                 results[futures[future]] = error if error else future.result()
                 progress.advance(task)
 
