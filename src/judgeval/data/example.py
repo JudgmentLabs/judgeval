@@ -85,7 +85,9 @@ class Example:
         result: APIExample = {**self._properties}  # type: ignore[typeddict-item]
         result["example_id"] = self.example_id
         result["created_at"] = self.created_at
-        result["name"] = self.name
+        result["name"] = (
+            self.name if self.name is not None else self._properties.get("name")
+        )
         return result
 
     @property
