@@ -51,7 +51,7 @@ include = [
 
 [project.optional-dependencies]
 s3 = ["boto3>=1.40.11"]
-parquet = ["pyarrow>=14"]
+parquet = ["pyarrow>=14.0.1"]
 monty = ["pydantic-monty==1.6.0"]
 
 
