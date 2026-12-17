@@ -59,7 +59,8 @@ class FakeJudgment:
 
     def get_projects_datasets(self, project_id):
         return [
-            {"name": name, "dataset_id": name, "entries": 0} for name in self.datasets
+            {"name": name, "dataset_id": f"id-{name}", "entries": 0}
+            for name in self.datasets
         ]
 
     def post_projects_datasets(self, project_id, payload):
@@ -274,7 +275,7 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
     ]
     (tmp_path / "questions.jsonl").write_text(
         '{"question": "q1", "gold": ["t1", "t150"]}\n'
-        '{"question": "q2", "gold": "t2"}\n'
+        '{"question": "q2", "gold": "[\\"t2\\"]"}\n'
         '{"question": "q3", "gold": null}\n'
     )
     factory = DatasetFactory(api, "p1", "proj")
@@ -311,4 +312,11 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
             str(tmp_path / "unknown.jsonl"),
             "unknown",
             row_columns={"gold": ("missing", "sample_id")},
+        )
+    with pytest.raises(ValueError, match="the dataset this upload replaces"):
+        factory.upload_table(
+            str(tmp_path / "questions.jsonl"),
+            "corpus",
+            row_columns={"gold": ("corpus", "sample_id")},
+            overwrite=True,
         )
