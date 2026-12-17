@@ -30,7 +30,7 @@ from judgeval.logger import judgeval_logger
 from judgeval.utils.guards import expect_project_id
 
 if TYPE_CHECKING:
-    from judgeval.datasets.importer import ImportResult
+    from judgeval.datasets.table_upload import UploadResult
 
 # A column declared with a Judgment pointer type holds an id pointing at
 # another resource rather than literal data. `trace` is the only one wired
@@ -507,7 +507,7 @@ class DatasetFactory:
                 e, f"Failed to upload {filename}: {e.detail}"
             ) from e
 
-    def import_table(
+    def upload_table(
         self,
         source: str,
         name: str,
@@ -519,7 +519,7 @@ class DatasetFactory:
         overwrite: bool = False,
         concurrency: int = 8,
         batch_size: int = 100,
-    ) -> Optional["ImportResult"]:
+    ) -> Optional["UploadResult"]:
         """Create a dataset from a CSV, TSV, JSON, JSONL or Parquet table.
 
         Each row becomes an example, with column types inferred as the web
@@ -547,13 +547,13 @@ class DatasetFactory:
             batch_size: Examples per insert request.
 
         Returns:
-            An `ImportResult` with the dataset and the cells whose file
+            An `UploadResult` with the dataset and the cells whose file
             could not be stored (those cells are null), or `None` if the
             project is not resolved.
 
         Examples:
             ```python
-            result = client.datasets.import_table(
+            result = client.datasets.upload_table(
                 "s3://bench/corpus.parquet",
                 name="corpus",
                 inline_file_columns=["trajectory"],
@@ -563,12 +563,12 @@ class DatasetFactory:
                 print(failure.row, failure.column, failure.error)
             ```
         """
-        from judgeval.datasets.importer import import_table
+        from judgeval.datasets.table_upload import upload_table
 
         project_id = expect_project_id(self._project_id)
         if not project_id:
             return None
-        return import_table(
+        return upload_table(
             self._client,
             project_id,
             self._project_name,

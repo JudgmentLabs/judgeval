@@ -78,7 +78,9 @@ dataset_app = typer.Typer(
     rich_markup_mode=None,
 )
 
-app.add_typer(dataset_app, name="dataset", help="Import tables and files as datasets")
+app.add_typer(
+    dataset_app, name="dataset", help="Upload tables and their files as datasets"
+)
 
 keys_app = typer.Typer(
     no_args_is_help=True,
@@ -169,8 +171,8 @@ def keys_claim(
         )
 
 
-@dataset_app.command("import")
-def dataset_import(
+@dataset_app.command("upload")
+def dataset_upload(
     source: str = typer.Argument(
         help="A .csv, .tsv, .json, .jsonl or .parquet table: a local path, s3:// URL or https:// URL"
     ),
@@ -227,7 +229,7 @@ def dataset_import(
         if not project_name:
             project_name, _ = load_config(Path.cwd())
         client = Judgeval(project_name=project_name)
-        result = client.datasets.import_table(
+        result = client.datasets.upload_table(
             source,
             name,
             file_columns=file_columns,

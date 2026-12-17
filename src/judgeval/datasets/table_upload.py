@@ -1,4 +1,4 @@
-"""Import a CSV, TSV, JSON, JSONL or Parquet table as a dataset.
+"""Upload a CSV, TSV, JSON, JSONL or Parquet table as a dataset.
 
 Columns named as file columns hold links (`s3://`, `https://` or a local
 path); each linked file is read here, with the caller's own credentials, and
@@ -38,7 +38,7 @@ TABLE_EXTENSIONS = (".csv", ".tsv", ".json", ".jsonl", ".parquet")
 
 
 @dataclass
-class ImportFailure:
+class UploadFailure:
     """A cell whose file could not be stored; the cell is left empty."""
 
     row: int
@@ -50,14 +50,14 @@ class ImportFailure:
 
 
 @dataclass
-class ImportResult:
-    """What `DatasetFactory.import_table` did."""
+class UploadResult:
+    """What `DatasetFactory.upload_table` did."""
 
     dataset: Dataset
     rows: int
     files: int
     """Distinct files stored; identical bytes are stored once."""
-    failures: List[ImportFailure] = field(default_factory=list)
+    failures: List[UploadFailure] = field(default_factory=list)
 
 
 class _Content:
@@ -84,7 +84,7 @@ def _source_bytes(source: str) -> bytes:
 
 
 def read_table(source: str) -> List[Dict[str, Any]]:
-    """Read a table into rows, as the web importer does.
+    """Read a table into rows, as the web upload does.
 
     `source` is a local path, an `s3://` URL (read with the caller's AWS
     credentials) or an `https://` URL; its extension says its format. CSV
@@ -351,7 +351,7 @@ class _Store:
         return future.result()
 
 
-# The import -------------------------------------------------------------
+# The upload -------------------------------------------------------------
 
 
 def _column_schema(values: Sequence[Any]) -> Dict[str, Any]:
@@ -377,7 +377,7 @@ def _column_schema(values: Sequence[Any]) -> Dict[str, Any]:
     return schema
 
 
-def import_table(
+def upload_table(
     client: JudgmentSyncClient,
     project_id: str,
     project_name: str,
@@ -391,10 +391,10 @@ def import_table(
     overwrite: bool = False,
     concurrency: int = 8,
     batch_size: int = 100,
-) -> ImportResult:
+) -> UploadResult:
     """Create a dataset from a table, storing the files its columns name.
 
-    See `DatasetFactory.import_table`.
+    See `DatasetFactory.upload_table`.
     """
     from judgeval.datasets.dataset_factory import DatasetFactory
 
@@ -489,12 +489,12 @@ def import_table(
                 results[futures[future]] = error if error else future.result()
                 progress.advance(task)
 
-    failures: List[ImportFailure] = []
+    failures: List[UploadFailure] = []
     for index, column, key in cells:
         result = results[key]
         if isinstance(result, BaseException):
             failures.append(
-                ImportFailure(
+                UploadFailure(
                     row=index + 1,
                     column=column,
                     source=key[1] if key[0] == "link" else "inline value",
@@ -536,6 +536,6 @@ def import_table(
     if dataset is None:
         raise ValueError(f"Project '{project_name}' was not found.")
     dataset.add_examples(examples, batch_size=batch_size)
-    return ImportResult(
+    return UploadResult(
         dataset=dataset, rows=len(rows), files=store.stored, failures=failures
     )

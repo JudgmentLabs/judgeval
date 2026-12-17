@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from judgeval.datasets import importer
+from judgeval.datasets import table_upload
 from judgeval.datasets.dataset_factory import DatasetFactory
 
 
@@ -94,7 +94,7 @@ def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path)
     )
     api = FakeJudgment()
 
-    result = DatasetFactory(api, "p1", "proj").import_table(
+    result = DatasetFactory(api, "p1", "proj").upload_table(
         str(tmp_path / "cases.csv"), "cases", file_columns=["image"]
     )
 
@@ -158,10 +158,10 @@ def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
                 "Body": io.BytesIO(body),
             }
 
-    monkeypatch.setattr(importer, "_s3_client", FakeS3())
+    monkeypatch.setattr(table_upload, "_s3_client", FakeS3())
     api = FakeJudgment()
 
-    result = DatasetFactory(api, "p1", "proj").import_table(
+    result = DatasetFactory(api, "p1", "proj").upload_table(
         "s3://bench/corpus.parquet",
         "corpus",
         file_columns=["screenshot"],
@@ -196,7 +196,7 @@ def test_existing_dataset_is_refused_before_any_file_is_stored(tmp_path):
     api = FakeJudgment(existing=("cases",))
 
     with pytest.raises(ValueError, match="already exists"):
-        DatasetFactory(api, "p1", "proj").import_table(
+        DatasetFactory(api, "p1", "proj").upload_table(
             str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
         )
     assert api.objects == {}
