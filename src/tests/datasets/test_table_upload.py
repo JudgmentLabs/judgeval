@@ -69,6 +69,28 @@ class FakeJudgment:
         }
         return {"dataset_id": payload["name"]}
 
+    def get_projects_datasets_by_dataset_identifier_page(
+        self,
+        project_id,
+        dataset_identifier,
+        limit=None,
+        cursor_created_at=None,
+        cursor_example_id=None,
+    ):
+        if dataset_identifier not in self.datasets:
+            raise JudgmentAPIError(404, "Dataset not found", None)
+        examples = self.datasets[dataset_identifier]["examples"]
+        start = int(cursor_example_id or 0)
+        end = start + int(limit)
+        return {
+            "dataset": {"dataset_id": f"id-{dataset_identifier}"},
+            "entries": [{"example": example} for example in examples[start:end]],
+            "metadata": {
+                "hasMore": end < len(examples),
+                "nextCursor": {"created_at": "", "example_id": str(end)},
+            },
+        }
+
     def post_projects_datasets_by_dataset_identifier_examples(
         self, project_id, dataset_identifier, payload
     ):
@@ -241,3 +263,52 @@ def test_refused_uploads_stop_before_the_dataset_is_created(tmp_path):
             str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
         )
     assert api.datasets == {}
+
+
+def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
+    api = FakeJudgment(existing=("corpus",))
+    # More rows than one page holds, so the keys span pages.
+    api.datasets["corpus"]["examples"] = [
+        {"example_id": f"row-t{n}", "data": {"sample_id": f"t{n}"}}
+        for n in range(1, 151)
+    ]
+    (tmp_path / "questions.jsonl").write_text(
+        '{"question": "q1", "gold": ["t1", "t150"]}\n'
+        '{"question": "q2", "gold": "t2"}\n'
+        '{"question": "q3", "gold": null}\n'
+    )
+    factory = DatasetFactory(api, "p1", "proj")
+
+    factory.upload_table(
+        str(tmp_path / "questions.jsonl"),
+        "questions",
+        row_columns={"gold": ("corpus", "sample_id")},
+    )
+    (tmp_path / "unknown.jsonl").write_text('{"question": "q4", "gold": ["t999"]}\n')
+    with pytest.raises(ValueError) as unknown:
+        factory.upload_table(
+            str(tmp_path / "unknown.jsonl"),
+            "unknown",
+            row_columns={"gold": ("corpus", "sample_id")},
+        )
+
+    assert api.datasets["questions"]["schema"]["properties"]["gold"] == {
+        "type": "dataset_rows",
+        "dataset_id": "id-corpus",
+        "nullable": True,
+    }
+    assert [row["gold"] for row in _rows(api, "questions")] == [
+        ["row-t1", "row-t150"],
+        ["row-t2"],
+        None,
+    ]
+    assert str(unknown.value) == (
+        "'t999' in column 'gold' names no row of dataset 'corpus' by sample_id."
+    )
+    assert "unknown" not in api.datasets
+    with pytest.raises(ValueError, match="Dataset 'missing' was not found."):
+        factory.upload_table(
+            str(tmp_path / "unknown.jsonl"),
+            "unknown",
+            row_columns={"gold": ("missing", "sample_id")},
+        )

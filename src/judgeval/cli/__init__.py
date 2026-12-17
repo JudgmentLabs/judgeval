@@ -171,6 +171,20 @@ def keys_claim(
         )
 
 
+def _row_columns(specs: list[str]) -> dict[str, tuple[str, str]]:
+    """Parse each COLUMN=DATASET:KEY spec of --rows-column."""
+    parsed = {}
+    for spec in specs:
+        column, _, target = spec.partition("=")
+        dataset, _, key = target.rpartition(":")
+        if not (column and dataset and key):
+            raise ValueError(
+                f"--rows-column '{spec}' must look like COLUMN=DATASET:KEY."
+            )
+        parsed[column] = (dataset, key)
+    return parsed
+
+
 @dataset_app.command("upload")
 def dataset_upload(
     source: str = typer.Argument(
@@ -193,6 +207,11 @@ def dataset_upload(
         [],
         "--inline-file-column",
         help="A column whose content, such as a JSON trajectory, is stored as one file per cell; repeat for each",
+    ),
+    row_columns: list[str] = typer.Option(
+        [],
+        "--rows-column",
+        help="COLUMN=DATASET:KEY: a column of keys, one or a list per cell, naming rows of another dataset by its KEY column, such as gold=corpus:sample_id; repeat for each",
     ),
     name_column: Optional[str] = typer.Option(
         None,
@@ -234,6 +253,7 @@ def dataset_upload(
             name,
             file_columns=file_columns,
             inline_file_columns=inline_file_columns,
+            row_columns=_row_columns(row_columns),
             name_column=name_column,
             source_columns=source_columns,
             overwrite=overwrite,

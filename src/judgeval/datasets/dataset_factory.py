@@ -12,6 +12,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Tuple,
     TypedDict,
     Union,
 )
@@ -532,6 +533,7 @@ class DatasetFactory:
         *,
         file_columns: Sequence[str] = (),
         inline_file_columns: Sequence[str] = (),
+        row_columns: Optional[Mapping[str, Tuple[str, str]]] = None,
         name_column: Optional[str] = None,
         source_columns: bool = True,
         overwrite: bool = False,
@@ -556,6 +558,11 @@ class DatasetFactory:
             inline_file_columns: Columns whose cells hold the content
                 itself, such as a JSON trajectory, stored as one file per
                 cell so rows stay small.
+            row_columns: Columns whose cells hold keys of rows in another
+                dataset of the project, mapped to `(dataset, key_column)`.
+                A cell holds one key or a list of keys, and each becomes
+                the ID of the one row of `dataset` whose `key_column` holds
+                it, so the column links to those rows.
             name_column: A column whose value names each row's inline
                 files, such as `sample_id` for `<sample_id>.json`.
             source_columns: Keep each file column's original link in a
@@ -594,6 +601,7 @@ class DatasetFactory:
             name,
             file_columns=file_columns,
             inline_file_columns=inline_file_columns,
+            row_columns=row_columns,
             name_column=name_column,
             source_columns=source_columns,
             overwrite=overwrite,
