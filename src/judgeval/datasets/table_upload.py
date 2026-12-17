@@ -36,7 +36,9 @@ from judgeval.datasets.dataset_factory import (
     DatasetUploadsUnavailableError,
     upload_dataset_object,
 )
+from judgeval.exceptions import JudgmentAPIError
 from judgeval.internal.api import JudgmentSyncClient
+from judgeval.internal.api.models import OfflineDatasetPageResponseMetadataNextCursor
 
 TABLE_EXTENSIONS = (".csv", ".tsv", ".json", ".jsonl", ".parquet")
 
@@ -442,7 +444,8 @@ def _column_schema(values: Sequence[Any]) -> Dict[str, Any]:
 
 
 def _row_references(
-    factory: Any,
+    client: JudgmentSyncClient,
+    project_id: str,
     rows: List[Dict[str, Any]],
     column: str,
     dataset: str,
@@ -457,14 +460,30 @@ def _row_references(
         ValueError: If the dataset is missing, a key names no row, or names
             several.
     """
-    target = factory.get(dataset)
-    if target is None or not target.dataset_id:
-        raise ValueError(f"Dataset '{dataset}' was not found.")
     row_ids: Dict[str, List[str]] = {}
-    for example in target.examples or []:
-        key = example._properties.get(key_column)
-        if key not in (None, "") and example.example_id:
-            row_ids.setdefault(str(key), []).append(example.example_id)
+    dataset_id = ""
+    cursor: Optional[OfflineDatasetPageResponseMetadataNextCursor] = None
+    while True:
+        try:
+            page = client.get_projects_datasets_by_dataset_identifier_page(
+                project_id,
+                dataset,
+                limit="100",
+                cursor_created_at=cursor["created_at"] if cursor else None,
+                cursor_example_id=cursor["example_id"] if cursor else None,
+            )
+        except JudgmentAPIError as error:
+            if error.status_code == 404:
+                raise ValueError(f"Dataset '{dataset}' was not found.") from error
+            raise
+        dataset_id = page["dataset"]["dataset_id"]
+        for entry in page["entries"]:
+            key = entry["example"]["data"].get(key_column)
+            if key not in (None, ""):
+                row_ids.setdefault(str(key), []).append(entry["example"]["example_id"])
+        cursor = page["metadata"]["nextCursor"]
+        if not page["metadata"]["hasMore"] or cursor is None:
+            break
 
     nullable = False
     for row in rows:
@@ -485,7 +504,7 @@ def _row_references(
                 )
             ids.append(matches[0])
         row[column] = ids
-    schema: Dict[str, Any] = {"type": "dataset_rows", "dataset_id": target.dataset_id}
+    schema: Dict[str, Any] = {"type": "dataset_rows", "dataset_id": dataset_id}
     if nullable:
         schema["nullable"] = True
     return schema
@@ -558,7 +577,7 @@ def upload_table(
 
     # Resolve row references before storing any file, so a bad key fails fast.
     row_schemas = {
-        column: _row_references(factory, rows, column, dataset, key_column)
+        column: _row_references(client, project_id, rows, column, dataset, key_column)
         for column, (dataset, key_column) in row_columns.items()
     }
 
