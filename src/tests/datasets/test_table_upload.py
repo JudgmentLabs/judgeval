@@ -59,7 +59,8 @@ class FakeJudgment:
 
     def get_projects_datasets(self, project_id):
         return [
-            {"name": name, "dataset_id": name, "entries": 0} for name in self.datasets
+            {"name": name, "dataset_id": f"id-{name}", "entries": 0}
+            for name in self.datasets
         ]
 
     def post_projects_datasets(self, project_id, payload):
@@ -271,11 +272,13 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
     api.datasets["corpus"]["examples"] = [
         {"example_id": f"row-t{n}", "data": {"sample_id": f"t{n}"}}
         for n in range(1, 151)
-    ]
+    ] + [{"example_id": "row-literal", "data": {"sample_id": '["t3"]'}}]
     (tmp_path / "questions.jsonl").write_text(
         '{"question": "q1", "gold": ["t1", "t150"]}\n'
-        '{"question": "q2", "gold": "t2"}\n'
+        '{"question": "q2", "gold": "[\\"t2\\"]"}\n'
         '{"question": "q3", "gold": null}\n'
+        '{"question": "q4", "gold": "[\\"t3\\"]"}\n'
+        '{"question": "q5", "gold": ["t3"]}\n'
     )
     factory = DatasetFactory(api, "p1", "proj")
 
@@ -301,6 +304,8 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
         ["row-t1", "row-t150"],
         ["row-t2"],
         None,
+        ["row-literal"],
+        ["row-t3"],
     ]
     assert str(unknown.value) == (
         "'t999' in column 'gold' names no row of dataset 'corpus' by sample_id."
@@ -311,4 +316,11 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
             str(tmp_path / "unknown.jsonl"),
             "unknown",
             row_columns={"gold": ("missing", "sample_id")},
+        )
+    with pytest.raises(ValueError, match="the dataset this upload replaces"):
+        factory.upload_table(
+            str(tmp_path / "questions.jsonl"),
+            "corpus",
+            row_columns={"gold": ("corpus", "sample_id")},
+            overwrite=True,
         )
