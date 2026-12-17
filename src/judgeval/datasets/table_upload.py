@@ -492,6 +492,12 @@ def _row_references(
             row[column] = None
             nullable = True
             continue
+        # A CSV column that mixes single keys and JSON lists stays text, so a
+        # list is read from each cell on its own, unless the text is itself a key.
+        if isinstance(cell, str) and cell not in row_ids:
+            parsed = _json_container(cell)
+            if isinstance(parsed, list):
+                cell = parsed
         keys = cell if isinstance(cell, list) else [cell]
         ids = []
         for key in keys:
@@ -580,6 +586,16 @@ def upload_table(
         column: _row_references(client, project_id, rows, column, dataset, key_column)
         for column, (dataset, key_column) in row_columns.items()
     }
+    replaced = [
+        column
+        for column, schema in row_schemas.items()
+        if existing is not None and schema["dataset_id"] == existing.dataset_id
+    ]
+    if replaced:
+        raise ValueError(
+            f"Column '{replaced[0]}' links to rows of '{name}', the dataset this "
+            "upload replaces."
+        )
 
     labels = [
         str(row[name_column])
