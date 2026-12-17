@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import io
+import json
+import uuid
+from typing import Any, Dict, List
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from judgeval.datasets import importer
+from judgeval.datasets.dataset_factory import DatasetFactory
+
+
+class FakeJudgment:
+    """The dataset and dataset object routes, kept in memory."""
+
+    def __init__(self, existing: tuple[str, ...] = ()):
+        self.pending: Dict[str, Dict[str, Any]] = {}
+        self.objects: Dict[str, Dict[str, Any]] = {}
+        self.datasets: Dict[str, Dict[str, Any]] = {
+            name: {"schema": {}, "examples": []} for name in existing
+        }
+
+    def post_projects_dataset_objects_uploads(self, project_id, payload):
+        upload_id = str(uuid.uuid4())
+        self.pending[upload_id] = dict(payload)
+        return {
+            "upload_id": upload_id,
+            "upload_url": f"https://storage.test/{upload_id}",
+            "expires_in_seconds": 900,
+        }
+
+    def put_upload_url(self, upload_url, content, content_type):
+        upload = self.pending[upload_url.rsplit("/", 1)[1]]
+        assert len(content) == upload["size_bytes"]
+        assert content_type == upload["content_type"]
+        upload["content"] = content
+
+    def post_projects_dataset_objects_uploads_complete(
+        self, project_id, upload_id, payload
+    ):
+        upload = self.pending.pop(upload_id)
+        object_id = str(uuid.uuid4())
+        self.objects[object_id] = {
+            "filename": payload["filename"],
+            "content_type": upload["content_type"],
+            "content": upload["content"],
+        }
+        return {"object": {"id": object_id, "kind": "file"}}
+
+    def get_projects_datasets(self, project_id):
+        return [
+            {"name": name, "dataset_id": name, "entries": 0} for name in self.datasets
+        ]
+
+    def post_projects_datasets(self, project_id, payload):
+        self.datasets[payload["name"]] = {
+            "schema": payload["schema"],
+            "examples": [],
+        }
+        return {"dataset_id": payload["name"]}
+
+    def post_projects_datasets_by_dataset_identifier_examples(
+        self, project_id, dataset_identifier, payload
+    ):
+        self.datasets[dataset_identifier]["examples"].extend(payload["examples"])
+        return {"version_added": 1}
+
+    def stored(self, object_id: str) -> tuple[str, str, bytes]:
+        stored = self.objects[object_id]
+        return stored["filename"], stored["content_type"], stored["content"]
+
+
+def _rows(api: FakeJudgment, name: str) -> List[Dict[str, Any]]:
+    return [
+        {k: v for k, v in example.items() if k not in ("example_id", "created_at")}
+        for example in api.datasets[name]["examples"]
+    ]
+
+
+def test_csv_file_links_are_copied_once_and_failures_leave_empty_cells(tmp_path):
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "a.png").write_bytes(b"png-a")
+    (tmp_path / "images" / "copy.png").write_bytes(b"png-a")
+    (tmp_path / "cases.csv").write_text(
+        "question,score,image\n"
+        "first,1,images/a.png\n"
+        "second,2.5,images/a.png\n"
+        "third,,images/copy.png\n"
+        "fourth,4,images/missing.png\n"
+        "fifth,5,\n"
+    )
+    api = FakeJudgment()
+
+    result = DatasetFactory(api, "p1", "proj").import_table(
+        str(tmp_path / "cases.csv"), "cases", file_columns=["image"]
+    )
+
+    assert result is not None
+    assert (result.rows, result.files) == (5, 1)
+    assert [(f.row, f.column, f.source) for f in result.failures] == [
+        (4, "image", "images/missing.png")
+    ]
+    assert api.datasets["cases"]["schema"] == {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"},
+            "score": {"type": "number", "nullable": True},
+            "image": {"type": "file", "nullable": True},
+            "image_source": {"type": "string", "nullable": True},
+        },
+    }
+    rows = _rows(api, "cases")
+    [object_id] = api.objects
+    assert api.stored(object_id) == ("a.png", "image/png", b"png-a")
+    assert [(r["score"], r["image"], r["image_source"]) for r in rows] == [
+        (1, object_id, "images/a.png"),
+        (2.5, object_id, "images/a.png"),
+        (None, object_id, "images/copy.png"),
+        (4, None, "images/missing.png"),
+        (5, None, None),
+    ]
+
+
+def test_parquet_in_s3_stores_inline_column_and_s3_links(monkeypatch):
+    table = pa.table(
+        {
+            "sample_id": ["t1", "t2"],
+            "steps": [3, 7],
+            "trajectory": [
+                json.dumps({"steps": [{"role": "user", "content": "hi"}]}),
+                json.dumps({"steps": []}),
+            ],
+            "screenshot": ["s3://media/shots/t1.png", "s3://media/shots/t2.png"],
+        }
+    )
+    buffer = io.BytesIO()
+    pq.write_table(table, buffer)
+    objects = {
+        ("bench", "corpus.parquet"): buffer.getvalue(),
+        ("media", "shots/t1.png"): b"shot-1",
+    }
+
+    class FakeS3:
+        def get_object(self, Bucket, Key):
+            if (Bucket, Key) not in objects:
+                raise RuntimeError("AccessDenied")
+            body = objects[(Bucket, Key)]
+            return {
+                "ContentLength": len(body),
+                "ContentType": "binary/octet-stream",
+                "Body": io.BytesIO(body),
+            }
+
+    monkeypatch.setattr(importer, "_s3_client", FakeS3())
+    api = FakeJudgment()
+
+    result = DatasetFactory(api, "p1", "proj").import_table(
+        "s3://bench/corpus.parquet",
+        "corpus",
+        file_columns=["screenshot"],
+        inline_file_columns=["trajectory"],
+        name_column="sample_id",
+        source_columns=False,
+    )
+
+    assert result is not None
+    assert [(f.row, f.source, f.error) for f in result.failures] == [
+        (2, "s3://media/shots/t2.png", "AccessDenied")
+    ]
+    assert api.datasets["corpus"]["schema"]["properties"] == {
+        "sample_id": {"type": "string"},
+        "steps": {"type": "number"},
+        "trajectory": {"type": "file"},
+        "screenshot": {"type": "file", "nullable": True},
+    }
+    first, second = _rows(api, "corpus")
+    assert api.stored(first["trajectory"]) == (
+        "t1.json",
+        "application/json",
+        table["trajectory"][0].as_py().encode(),
+    )
+    assert api.stored(first["screenshot"]) == ("t1.png", "image/png", b"shot-1")
+    assert second["screenshot"] is None
+
+
+def test_existing_dataset_is_refused_before_any_file_is_stored(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "cases.jsonl").write_text('{"doc": "a.txt"}\n')
+    api = FakeJudgment(existing=("cases",))
+
+    with pytest.raises(ValueError, match="already exists"):
+        DatasetFactory(api, "p1", "proj").import_table(
+            str(tmp_path / "cases.jsonl"), "cases", file_columns=["doc"]
+        )
+    assert api.objects == {}

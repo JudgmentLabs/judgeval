@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import mimetypes
+import os
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
@@ -10,6 +13,7 @@ from typing import (
     Optional,
     Sequence,
     TypedDict,
+    Union,
 )
 
 from judgeval.exceptions import JudgmentAPIError, map_judgment_api_error
@@ -25,6 +29,9 @@ from judgeval.data.example import Example
 from judgeval.logger import judgeval_logger
 from judgeval.utils.guards import expect_project_id
 
+if TYPE_CHECKING:
+    from judgeval.datasets.importer import ImportResult
+
 # A column declared with a Judgment pointer type holds an id pointing at
 # another resource rather than literal data. `trace` is the only one wired
 # end to end today; its stored value is the trace id (a string).
@@ -32,16 +39,53 @@ _TRACE_TYPE = "trace"
 
 
 DatasetColumnType = Literal[
-    "string", "integer", "number", "boolean", "array", "object", "trace"
+    "string", "integer", "number", "boolean", "array", "object", "trace", "file"
 ]
+
+
+# The most a dataset object may hold; the server refuses larger uploads.
+DATASET_OBJECT_MAX_BYTES = 25 * 1024 * 1024
+
+
+def upload_dataset_object(
+    client: JudgmentSyncClient,
+    project_id: str,
+    content: bytes,
+    filename: str,
+    content_type: str,
+) -> Dict[str, Any]:
+    """Store bytes as a dataset object through a signed upload URL.
+
+    Returns the stored object: its `id` (the value of a `file` column),
+    `kind`, `filename`, `content_type`, `size_bytes`, `sha256` and
+    `created_at`.
+
+    Raises:
+        ValueError: If the content is empty or over 25 MiB.
+        JudgmentAPIError: If Judgment or the storage URL refuses the upload.
+    """
+    if not content:
+        raise ValueError(f"{filename} is empty")
+    if len(content) > DATASET_OBJECT_MAX_BYTES:
+        raise ValueError(f"{filename} is larger than 25 MiB")
+    upload = client.post_projects_dataset_objects_uploads(
+        project_id, {"content_type": content_type, "size_bytes": len(content)}
+    )
+    client.put_upload_url(upload["upload_url"], content, content_type)
+    completed = client.post_projects_dataset_objects_uploads_complete(
+        project_id, upload["upload_id"], {"filename": filename}
+    )
+    stored: Dict[str, Any] = completed["object"]
+    return stored
 
 
 class DatasetSchemaProperty(TypedDict):
     """A single dataset column declaration.
 
     `type` is a JSON Schema primitive (`"string"`, `"integer"`,
-    `"number"`, `"boolean"`, `"array"`, `"object"`) or the Judgment
-    pointer type `"trace"` (value is a trace id).
+    `"number"`, `"boolean"`, `"array"`, `"object"`) or a Judgment
+    pointer type: `"trace"` (value is a trace id) or `"file"` (value is the
+    id `DatasetFactory.upload_file` returns).
     """
 
     type: DatasetColumnType
@@ -405,6 +449,138 @@ class DatasetFactory:
             examples=examples,
             client=self._client,
             project_name=self._project_name,
+        )
+
+    def upload_file(
+        self,
+        file: Union[str, "os.PathLike[str]", bytes],
+        *,
+        filename: Optional[str] = None,
+        content_type: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Store a file in Judgment, to be the value of a `file` column.
+
+        The bytes go straight to Judgment's storage through a signed URL.
+        Pass the returned object's `id` as the cell value of a column
+        declared `{"type": "file"}`. Files are at most 25 MiB.
+
+        Args:
+            file: A path to read, or the bytes themselves.
+            filename: The stored name; defaults to the path's file name.
+                Required when passing bytes.
+            content_type: The MIME type; guessed from the file name when
+                omitted, else `application/octet-stream`.
+
+        Returns:
+            The stored object (`id`, `kind`, `filename`, `content_type`,
+            `size_bytes`, `sha256`, `created_at`), or `None` if the project
+            is not resolved.
+
+        Examples:
+            ```python
+            receipt = client.datasets.upload_file("receipts/0001.png")
+            dataset.add_examples([Example.create(image=receipt["id"])])
+            ```
+        """
+        project_id = expect_project_id(self._project_id)
+        if not project_id:
+            return None
+        if isinstance(file, bytes):
+            if not filename:
+                raise ValueError("Pass filename when uploading bytes.")
+            content = file
+        else:
+            with open(file, "rb") as handle:
+                content = handle.read()
+            filename = filename or os.path.basename(os.fspath(file))
+        content_type = (
+            content_type
+            or mimetypes.guess_type(filename)[0]
+            or "application/octet-stream"
+        )
+        try:
+            return upload_dataset_object(
+                self._client, project_id, content, filename, content_type
+            )
+        except JudgmentAPIError as e:
+            raise map_judgment_api_error(
+                e, f"Failed to upload {filename}: {e.detail}"
+            ) from e
+
+    def import_table(
+        self,
+        source: str,
+        name: str,
+        *,
+        file_columns: Sequence[str] = (),
+        inline_file_columns: Sequence[str] = (),
+        name_column: Optional[str] = None,
+        source_columns: bool = True,
+        overwrite: bool = False,
+        concurrency: int = 8,
+        batch_size: int = 100,
+    ) -> Optional["ImportResult"]:
+        """Create a dataset from a CSV, TSV, JSON, JSONL or Parquet table.
+
+        Each row becomes an example, with column types inferred as the web
+        importer infers them. Files named by the table are copied into
+        Judgment: nothing in the dataset points back at their source, so
+        later changes to the source change nothing.
+
+        Args:
+            source: A local path, an `s3://` URL read with your own AWS
+                credentials, or an `https://` URL.
+            name: The new dataset's name.
+            file_columns: Columns whose cells link to files: `s3://` (read
+                with your AWS credentials), `https://`, or a path relative
+                to the table. Each file is stored once and its cells hold
+                the stored file's id.
+            inline_file_columns: Columns whose cells hold the content
+                itself, such as a JSON trajectory, stored as one file per
+                cell so rows stay small.
+            name_column: A column whose value names each row's inline
+                files, such as `sample_id` for `<sample_id>.json`.
+            source_columns: Keep each file column's original link in a
+                `<column>_source` column.
+            overwrite: Replace a dataset of the same name.
+            concurrency: How many files to read and store at a time.
+            batch_size: Examples per insert request.
+
+        Returns:
+            An `ImportResult` with the dataset and the cells whose file
+            could not be stored (those cells are null), or `None` if the
+            project is not resolved.
+
+        Examples:
+            ```python
+            result = client.datasets.import_table(
+                "s3://bench/corpus.parquet",
+                name="corpus",
+                inline_file_columns=["trajectory"],
+                name_column="sample_id",
+            )
+            for failure in result.failures:
+                print(failure.row, failure.column, failure.error)
+            ```
+        """
+        from judgeval.datasets.importer import import_table
+
+        project_id = expect_project_id(self._project_id)
+        if not project_id:
+            return None
+        return import_table(
+            self._client,
+            project_id,
+            self._project_name,
+            source,
+            name,
+            file_columns=file_columns,
+            inline_file_columns=inline_file_columns,
+            name_column=name_column,
+            source_columns=source_columns,
+            overwrite=overwrite,
+            concurrency=concurrency,
+            batch_size=batch_size,
         )
 
     def list(self) -> Optional[List[DatasetInfo]]:
