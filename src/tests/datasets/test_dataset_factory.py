@@ -53,15 +53,25 @@ class TestDatasetFactoryGet:
                 {
                     "example_id": "e1",
                     "created_at": "2024-01-01",
-                    "data": {"input": "q"},
+                    "data": {"input": "q", "name": "first", "example_id": 42},
                     "offline_trace_id": None,
                 }
             ],
         }
         ds = factory.get("ds")
         assert len(ds) == 1
-        assert ds.examples[0]["input"] == "q"
-        assert ds.examples[0].example_id == "e1"
+        assert ds.examples[0].properties == {
+            "input": "q",
+            "name": "first",
+            "example_id": 42,
+        }
+        # The row's own ID wins over a column of the same name.
+        assert ds.examples[0].to_dict() == {
+            "input": "q",
+            "name": "first",
+            "example_id": "e1",
+            "created_at": "2024-01-01",
+        }
 
     def test_get_missing_project_id_returns_none(self):
         factory, _ = _make_factory(project_id=None)

@@ -71,7 +71,8 @@ def example_from_dataset_entry(entry: Mapping[str, Any]) -> Example:
     example = Example(
         example_id=entry.get("example_id", "") or "",
         created_at=entry.get("created_at", "") or "",
-        name=entry.get("name"),
+        name=entry.get("name")
+        or (data["name"] if isinstance(data.get("name"), str) else None),
     )
     for key, value in data.items():
         example._properties[key] = value
