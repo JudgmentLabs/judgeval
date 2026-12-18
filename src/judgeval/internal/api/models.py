@@ -1619,6 +1619,10 @@ class DiscardDatasetDraftResponse(TypedDict):
     discarded: bool
 
 
+class CreateDatasetDraftResponse(TypedDict):
+    created: bool
+
+
 class GetPreprocessingScriptVersionResponseRevision(TypedDict):
     id: str
     artifact_id: str

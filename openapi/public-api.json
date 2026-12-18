@@ -6292,6 +6292,15 @@
             "type": "boolean"
           }
         }
+      },
+      "CreateDatasetDraftResponse": {
+        "type": "object",
+        "required": ["created"],
+        "properties": {
+          "created": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -31659,6 +31668,106 @@
       }
     },
     "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Create dataset draft",
+        "description": "Start an empty draft for the dataset, so a multi-part upload publishes or discards only the examples it adds. Returns 409 when the dataset already has a draft.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "datasetIdentifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_DATASET_IDENTIFIER"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDatasetDraftResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Response for status 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraft",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      },
       "delete": {
         "tags": ["V1"],
         "summary": "Discard dataset draft",

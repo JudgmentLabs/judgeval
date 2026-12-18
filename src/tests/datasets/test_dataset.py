@@ -134,6 +134,7 @@ class TestAddExamples:
         ds = _make_dataset()
         ds.client = client
         ds.add_examples((Example.create(x=i) for i in range(5)), batch_size=2)
+        client.post_projects_datasets_by_dataset_identifier_draft.assert_called_once()
         draft_parts = [
             [e["data"]["x"] for e in call.kwargs["payload"]["examples"]]
             for call in client.post_projects_datasets_by_dataset_identifier_draft_examples.call_args_list
@@ -161,6 +162,40 @@ class TestAddExamples:
             client.post_projects_datasets_by_dataset_identifier_draft_publish.call_count,
             client.delete_projects_datasets_by_dataset_identifier_draft.call_count,
         ) == (0, 1)
+
+    def test_an_existing_draft_stops_the_upload_and_is_left_alone(self):
+        from judgeval.exceptions import JudgmentAPIError
+
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft.side_effect = (
+            JudgmentAPIError(409, "Dataset already has an unpublished draft", None)
+        )
+        ds = _make_dataset()
+        ds.client = client
+        with pytest.raises(Exception, match="unpublished draft"):
+            ds.add_examples([Example.create(x=i) for i in range(4)], batch_size=2)
+        assert (
+            client.post_projects_datasets_by_dataset_identifier_draft_examples.call_count,
+            client.delete_projects_datasets_by_dataset_identifier_draft.call_count,
+        ) == (0, 0)
+
+    def test_each_batch_keeps_the_values_it_had_when_generated(self):
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft_publish.return_value = {}
+
+        def reusing_one_list():
+            messages: list = []
+            for word in ["hello", "goodbye"]:
+                messages[:] = [word]
+                yield Example.create(messages=messages)
+
+        ds = _make_dataset()
+        ds.client = client
+        ds.add_examples(reusing_one_list(), batch_size=1)
+        assert [
+            call.kwargs["payload"]["examples"][0]["data"]["messages"]
+            for call in client.post_projects_datasets_by_dataset_identifier_draft_examples.call_args_list
+        ] == [["hello"], ["goodbye"]]
 
     def test_add_examples_prefers_dataset_id_identifier(self):
         client = MagicMock()

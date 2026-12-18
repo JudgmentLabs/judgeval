@@ -100,6 +100,14 @@ class FakeJudgment:
         self.datasets[dataset_identifier]["examples"].extend(payload["examples"])
         return {"version_added": 1}
 
+    def post_projects_datasets_by_dataset_identifier_draft(
+        self, project_id, dataset_identifier
+    ):
+        if dataset_identifier in self.drafts:
+            raise JudgmentAPIError(409, "Dataset already has a draft", None)
+        self.drafts[dataset_identifier] = []
+        return {"created": True}
+
     def post_projects_datasets_by_dataset_identifier_draft_examples(
         self, project_id, dataset_identifier, payload
     ):

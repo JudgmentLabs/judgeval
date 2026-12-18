@@ -218,6 +218,18 @@ class JudgmentSyncClient:
             payload,
         )
 
+    def post_projects_datasets_by_dataset_identifier_draft(
+        self, project_id: str, dataset_identifier: str
+    ) -> CreateDatasetDraftResponse:
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft",
+                self.base_url,
+            ),
+            {},
+        )
+
     def post_projects_datasets_by_dataset_identifier_draft_examples(
         self,
         project_id: str,

@@ -19,7 +19,7 @@ from judgeval.data.example import Example
 from judgeval.exceptions import JudgmentAPIError, map_judgment_api_error
 from judgeval.internal.api import JudgmentSyncClient
 from judgeval.logger import judgeval_logger
-from judgeval.utils.serialize import dump_json, load_json_strict
+from judgeval.utils.serialize import dump_json, json_encoder, load_json_strict
 
 
 def _batch_examples(
@@ -35,6 +35,16 @@ def _batch_examples(
         if not batch:
             break
         yield batch
+
+
+def _dataset_entries(batch: List[Example]) -> List[Dict[str, Any]]:
+    """Serialize a batch to JSON-ready entries detached from the examples."""
+    if not isinstance(batch[0], Example):
+        raise TypeError("Examples must be a list of Example objects")
+    entries: List[Dict[str, Any]] = json_encoder(
+        [example_to_dataset_entry(e) for e in batch]
+    )
+    return entries
 
 
 def example_to_dataset_entry(example: Example) -> Dict[str, Any]:
@@ -305,7 +315,11 @@ class Dataset:
             )
 
         client = self.client
-        batches = _batch_examples(examples, batch_size)
+        # Each batch is serialized as it is pulled, before the next is read,
+        # so a generator that reuses mutable values cannot change it.
+        batches = (
+            _dataset_entries(batch) for batch in _batch_examples(examples, batch_size)
+        )
         first = next(batches, None)
         if first is None:
             return
@@ -328,19 +342,29 @@ class Dataset:
                 info="",
             )
 
-            try:
-                for batch_num, batch in enumerate(all_batches, start=1):
-                    if not isinstance(batch[0], Example):
-                        raise TypeError("Examples must be a list of Example objects")
+            if draft:
+                # Owning a new draft means publish and discard below touch
+                # only this upload's examples.
+                try:
+                    client.post_projects_datasets_by_dataset_identifier_draft(
+                        project_id=self.project_id,
+                        dataset_identifier=self._identifier,
+                    )
+                except JudgmentAPIError as e:
+                    raise map_judgment_api_error(
+                        e,
+                        f"Failed to add examples to dataset '{self.name}': {e.detail}",
+                    ) from e
 
-                    total_uploaded += len(batch)
+            try:
+                for batch_num, entries in enumerate(all_batches, start=1):
+                    total_uploaded += len(entries)
                     progress.update(
                         task,
                         advance=1,
-                        info=f"Batch {batch_num} ({len(batch)} examples, {total_uploaded} total)",
+                        info=f"Batch {batch_num} ({len(entries)} examples, {total_uploaded} total)",
                     )
 
-                    entries = [example_to_dataset_entry(e) for e in batch]
                     if draft:
                         client.post_projects_datasets_by_dataset_identifier_draft_examples(
                             project_id=self.project_id,
