@@ -172,11 +172,15 @@ def run_suites(
     cases: Sequence[str] = (),
     limit: Optional[int] = None,
     baseline: Optional[str] = None,
+    compose: Sequence[Path] = (),
 ) -> int:
     """Run the named suites, or every suite in ``judgment.json``, one container per case.
 
     ``cases`` and ``limit`` play only some of each suite's cases, as they do
-    without Harbor. Returns how many cases failed.
+    without Harbor. Each file in ``compose`` is a Docker Compose overlay for
+    every container, whose service is ``main``: for example
+    ``network_mode: host``, so the agent reaches services on the host. Returns
+    how many cases failed.
     """
     from judgeval import Judgeval
 
@@ -202,6 +206,7 @@ def run_suites(
         harbor
         + ["run", "--yes", "--agent", "oracle", "--path", str(tasks)]
         + ["--jobs-dir", str(work / "jobs"), "--n-concurrent", str(concurrency)]
+        + [arg for path in compose for arg in ("--extra-docker-compose", str(path))]
     )
     play = partial(play_run, client, harbor_run, tasks, image, variables)
     run_options = _run_options(candidate, baseline)
