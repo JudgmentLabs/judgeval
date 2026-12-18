@@ -8,6 +8,8 @@ trajectory, which is stored as one file per cell so rows stay small. Judgment
 never reads the caller's buckets, and the dataset keeps no link to them.
 Columns named as row columns hold keys of rows in another dataset of the
 project, such as gold sample IDs, and become references to those rows.
+Columns named as conversation columns hold agent trajectories (ATIF), each
+frozen as a conversation snapshot that opens in the conversation view.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
 from judgeval.data.example import Example
+from judgeval.datasets.atif import atif_snapshot, is_atif
 from judgeval.datasets.dataset import Dataset
 from judgeval.datasets.dataset_factory import (
     DATASET_OBJECT_MAX_BYTES,
@@ -64,6 +67,8 @@ class UploadResult:
     files: int
     """Distinct files stored; identical bytes are stored once."""
     failures: List[UploadFailure] = field(default_factory=list)
+    conversations: int = 0
+    """Trajectories stored as conversation snapshots."""
 
 
 class _Content:
@@ -371,7 +376,33 @@ def _inline_content(value: Any, filename: str) -> _Content:
     return _Content(data, f"{filename}.json", "application/json")
 
 
-# Storing files ----------------------------------------------------------
+# Storing files and conversations ----------------------------------------
+
+
+def _snapshot_conversation(
+    client: JudgmentSyncClient, project_id: str, value: Any
+) -> Optional[str]:
+    """Store a trajectory cell as a conversation snapshot and return its
+    conversation ID, or None for a trajectory with no steps."""
+    trajectory = json.loads(value) if isinstance(value, str) else value
+    if not is_atif(trajectory):
+        raise ValueError("Not an ATIF trajectory (no ATIF schema_version)")
+    snapshot = atif_snapshot(trajectory)
+    if snapshot is None:
+        return None
+    try:
+        client.post_projects_conversation_snapshots(project_id, snapshot)
+    except JudgmentAPIError as error:
+        # Like starting a file upload, these refusals apply to every cell.
+        if error.status_code in (401, 403, 404):
+            raise DatasetUploadsUnavailableError(
+                f"Judgment refused conversation snapshots (HTTP "
+                f"{error.status_code}): check the API key, and that dataset "
+                "files are enabled for this organization."
+            ) from error
+        raise
+    conversation_id: str = snapshot["conversation_id"]
+    return conversation_id
 
 
 class _Store:
@@ -526,6 +557,7 @@ def upload_table(
     file_columns: Sequence[str] = (),
     inline_file_columns: Sequence[str] = (),
     row_columns: Optional[Mapping[str, Tuple[str, str]]] = None,
+    conversation_columns: Sequence[str] = (),
     name_column: Optional[str] = None,
     source_columns: bool = True,
     overwrite: bool = False,
@@ -545,6 +577,7 @@ def upload_table(
         *file_columns,
         *inline_file_columns,
         *row_columns,
+        *conversation_columns,
         *([name_column] if name_column else []),
     ]:
         if column not in columns:
@@ -558,6 +591,16 @@ def upload_table(
     if file_overlap:
         raise ValueError(
             f"'{sorted(file_overlap)[0]}' cannot be both a file and a row column."
+        )
+    if len(set(conversation_columns)) > 1:
+        raise ValueError("A dataset may have only one conversation column.")
+    conversation_overlap = set(conversation_columns) & (
+        set(file_columns) | set(inline_file_columns) | set(row_columns)
+    )
+    if conversation_overlap:
+        raise ValueError(
+            f"'{sorted(conversation_overlap)[0]}' cannot be both a conversation "
+            "column and a file or row column."
         )
     source_names = {
         column: f"{column}_source" for column in file_columns if source_columns
@@ -604,9 +647,11 @@ def upload_table(
         for number, row in enumerate(rows, 1)
     ]
 
-    # One job per distinct link, and one per inline cell. Each job returns
-    # the stored object's id; identical bytes share one stored object.
-    jobs: Dict[Tuple[str, str], Callable[[], _Content]] = {}
+    # One job per distinct link, one per inline cell and one per trajectory.
+    # Each job returns the stored object's or conversation's id; identical
+    # bytes share one stored object.
+    store = _Store(client, project_id)
+    jobs: Dict[Tuple[str, str], Callable[[], Optional[str]]] = {}
     cells: List[Tuple[int, str, Tuple[str, str]]] = []
     for index, row in enumerate(rows):
         for column in file_columns:
@@ -619,7 +664,9 @@ def upload_table(
                 row[column] = None
                 continue
             key = ("link", str(link))
-            jobs.setdefault(key, partial(_read_link, str(link), source))
+            jobs.setdefault(
+                key, partial(store.put_from, partial(_read_link, str(link), source))
+            )
             cells.append((index, column, key))
         for column in inline_file_columns:
             value = row[column]
@@ -632,10 +679,19 @@ def upload_table(
                 if len(inline_file_columns) == 1
                 else f"{labels[index]}-{column}"
             )
-            jobs[key] = partial(_inline_content, value, filename)
+            jobs[key] = partial(
+                store.put_from, partial(_inline_content, value, filename)
+            )
+            cells.append((index, column, key))
+        for column in conversation_columns:
+            value = row[column]
+            if value in ("", None):
+                row[column] = None
+                continue
+            key = ("conversation", f"{index}:{column}")
+            jobs[key] = partial(_snapshot_conversation, client, project_id, value)
             cells.append((index, column, key))
 
-    store = _Store(client, project_id)
     results: Dict[Tuple[str, str], Any] = {}
     if jobs:
         from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
@@ -648,10 +704,8 @@ def upload_table(
             ) as progress,
             ThreadPoolExecutor(max_workers=concurrency) as pool,
         ):
-            task = progress.add_task("Storing files", total=len(jobs))
-            futures = {
-                pool.submit(store.put_from, read): key for key, read in jobs.items()
-            }
+            task = progress.add_task("Storing", total=len(jobs))
+            futures = {pool.submit(job): key for key, job in jobs.items()}
             for future in as_completed(futures):
                 error = future.exception()
                 if isinstance(error, (ImportError, DatasetUploadsUnavailableError)):
@@ -670,7 +724,9 @@ def upload_table(
                 UploadFailure(
                     row=index + 1,
                     column=column,
-                    source=key[1] if key[0] == "link" else "inline value",
+                    source={"link": key[1], "inline": "inline value"}.get(
+                        key[0], "trajectory"
+                    ),
                     error=str(result) or type(result).__name__,
                 )
             )
@@ -693,6 +749,10 @@ def upload_table(
                 properties[column]["nullable"] = True
         elif column in row_schemas:
             properties[column] = row_schemas[column]
+        elif column in conversation_columns:
+            properties[column] = {"type": "conversation"}
+            if any(value is None for value in values):
+                properties[column]["nullable"] = True
         else:
             properties[column] = _column_schema(values)
 
@@ -712,6 +772,15 @@ def upload_table(
         raise ValueError(f"Project '{project_name}' was not found.")
     dataset.add_examples(examples, batch_size=batch_size)
     dataset.examples = examples
+    conversations = sum(
+        1
+        for _, _, key in cells
+        if key[0] == "conversation" and isinstance(results[key], str)
+    )
     return UploadResult(
-        dataset=dataset, rows=len(rows), files=store.stored, failures=failures
+        dataset=dataset,
+        rows=len(rows),
+        files=store.stored,
+        failures=failures,
+        conversations=conversations,
     )

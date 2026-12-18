@@ -534,6 +534,7 @@ class DatasetFactory:
         file_columns: Sequence[str] = (),
         inline_file_columns: Sequence[str] = (),
         row_columns: Optional[Mapping[str, Tuple[str, str]]] = None,
+        conversation_columns: Sequence[str] = (),
         name_column: Optional[str] = None,
         source_columns: bool = True,
         overwrite: bool = False,
@@ -563,6 +564,12 @@ class DatasetFactory:
                 A cell holds one key or a list of keys, and each becomes
                 the ID of the one row of `dataset` whose `key_column` holds
                 it, so the column links to those rows.
+            conversation_columns: A column whose cells hold agent
+                trajectories in ATIF, as JSON text or objects. Each is
+                frozen as a conversation snapshot, and the cell holds its
+                conversation ID, so it opens in the conversation view. A
+                dataset has at most one such column; a trajectory with no
+                steps leaves its cell empty.
             name_column: A column whose value names each row's inline
                 files, such as `sample_id` for `<sample_id>.json`.
             source_columns: Keep each file column's original link in a
@@ -602,6 +609,7 @@ class DatasetFactory:
             file_columns=file_columns,
             inline_file_columns=inline_file_columns,
             row_columns=row_columns,
+            conversation_columns=conversation_columns,
             name_column=name_column,
             source_columns=source_columns,
             overwrite=overwrite,

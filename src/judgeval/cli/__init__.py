@@ -213,6 +213,11 @@ def dataset_upload(
         "--rows-column",
         help="COLUMN=DATASET:KEY: a column of keys, one or a list per cell, naming rows of another dataset by its KEY column, such as gold=corpus:sample_id; repeat for each",
     ),
+    conversation_columns: list[str] = typer.Option(
+        [],
+        "--conversation-column",
+        help="A column of agent trajectories (ATIF), each frozen as a conversation that opens in the conversation view; at most one",
+    ),
     name_column: Optional[str] = typer.Option(
         None,
         "--name-column",
@@ -254,6 +259,7 @@ def dataset_upload(
             file_columns=file_columns,
             inline_file_columns=inline_file_columns,
             row_columns=_row_columns(row_columns),
+            conversation_columns=conversation_columns,
             name_column=name_column,
             source_columns=source_columns,
             overwrite=overwrite,
@@ -277,9 +283,10 @@ def dataset_upload(
     if result is None:
         typer.echo(f"Error: project '{project_name}' was not found.", err=True)
         raise typer.Exit(2)
-    typer.echo(
-        f"Created dataset '{name}': {result.rows} rows, {result.files} files stored."
-    )
+    stored = f"{result.files} files"
+    if conversation_columns:
+        stored += f" and {result.conversations} conversations"
+    typer.echo(f"Created dataset '{name}': {result.rows} rows, {stored} stored.")
     for failure in result.failures:
         typer.echo(
             f"Row {failure.row}, {failure.column}: {failure.source}: {failure.error}",
@@ -287,7 +294,7 @@ def dataset_upload(
         )
     if result.failures:
         typer.echo(
-            f"{len(result.failures)} file(s) could not be stored; their cells are empty.",
+            f"{len(result.failures)} cell(s) could not be stored; they are empty.",
             err=True,
         )
         raise typer.Exit(1)

@@ -24,6 +24,7 @@ class FakeJudgment:
         self.uploads_enabled = uploads_enabled
         self.pending: Dict[str, Dict[str, Any]] = {}
         self.objects: Dict[str, Dict[str, Any]] = {}
+        self.snapshots: Dict[str, Dict[str, Any]] = {}
         self.datasets: Dict[str, Dict[str, Any]] = {
             name: {"schema": {}, "examples": []} for name in existing
         }
@@ -97,6 +98,10 @@ class FakeJudgment:
     ):
         self.datasets[dataset_identifier]["examples"].extend(payload["examples"])
         return {"version_added": 1}
+
+    def post_projects_conversation_snapshots(self, project_id, payload):
+        self.snapshots[payload["conversation_id"]] = payload
+        return {"object": {"id": str(uuid.uuid4()), "kind": "conversation_snapshot"}}
 
     def stored(self, object_id: str) -> tuple[str, str, bytes]:
         stored = self.objects[object_id]
@@ -324,3 +329,143 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
             row_columns={"gold": ("corpus", "sample_id")},
             overwrite=True,
         )
+
+
+def test_atif_trajectories_become_conversation_snapshots(tmp_path):
+    trajectory = {
+        "schema_version": "ATIF-v1.2",
+        "agent": {
+            "name": "claw",
+            "model_name": "m1",
+            "tool_definitions": [
+                {"name": "exec", "description": None, "parameters": {"type": "object"}}
+            ],
+        },
+        "steps": [
+            {
+                # No timestamp before the first one: placed just before it.
+                "step_id": 1,
+                "source": "user",
+                "message": "Find the file",
+            },
+            {
+                "step_id": 2,
+                "timestamp": "2026-05-25T11:50:20.000Z",
+                "source": "agent",
+                "message": "",
+                "reasoning_content": "List it first",
+                "tool_calls": [
+                    {
+                        "tool_call_id": "c1",
+                        "function_name": "exec",
+                        "arguments": {"command": "ls"},
+                    }
+                ],
+                "observation": {
+                    "results": [{"source_call_id": "c1", "content": "a.md"}]
+                },
+                "metrics": {"prompt_tokens": 10, "cached_tokens": 4},
+            },
+            {
+                # No timestamp: placed just after the step before.
+                "step_id": 3,
+                "source": "agent",
+                "model_name": "m2",
+                "message": "It is a.md",
+            },
+        ],
+    }
+    lines = [
+        {"sample_id": "t1", "trajectory": json.dumps(trajectory)},
+        {"sample_id": "t2", "trajectory": {"schema_version": "ATIF-v1.2", "steps": []}},
+        {"sample_id": "t3", "trajectory": {"steps": []}},
+        {"sample_id": "t4", "trajectory": None},
+    ]
+    (tmp_path / "corpus.jsonl").write_text(
+        "\n".join(json.dumps(line) for line in lines)
+    )
+    api = FakeJudgment()
+
+    result = DatasetFactory(api, "p1", "proj").upload_table(
+        str(tmp_path / "corpus.jsonl"),
+        "corpus",
+        conversation_columns=["trajectory"],
+    )
+
+    assert result is not None
+    assert (result.conversations, result.files) == (1, 0)
+    assert [(f.row, f.source, f.error) for f in result.failures] == [
+        (3, "trajectory", "Not an ATIF trajectory (no ATIF schema_version)")
+    ]
+    assert api.datasets["corpus"]["schema"]["properties"]["trajectory"] == {
+        "type": "conversation",
+        "nullable": True,
+    }
+    [conversation_id] = api.snapshots
+    assert [row["trajectory"] for row in _rows(api, "corpus")] == [
+        conversation_id,
+        None,
+        None,
+        None,
+    ]
+    user = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "text", "text": "Find the file"}],
+    }
+    assert api.snapshots[conversation_id] == {
+        "conversation_id": conversation_id,
+        "items": [
+            user,
+            {"type": "reasoning", "text": "List it first"},
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": ""}],
+            },
+            {
+                "type": "tool_call",
+                "name": "exec",
+                "arguments": {"command": "ls"},
+                "call_id": "c1",
+            },
+            {
+                "type": "tool_result",
+                "output": [{"type": "text", "text": "a.md"}],
+                "call_id": "c1",
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "It is a.md"}],
+            },
+        ],
+        "calls": [
+            {
+                "call": {
+                    "metadata": {"atif_step_id": 2},
+                    "model": "m1",
+                    "tools": [{"name": "exec", "parameters": {"type": "object"}}],
+                    "usage": {
+                        "cache_read_input_tokens": 4,
+                        "non_cached_input_tokens": 6,
+                    },
+                },
+                "input": [0],
+                "output": [1, 2, 3],
+                "started_at": "2026-05-25T11:50:19.999Z",
+                "observed_at": "2026-05-25T11:50:20.000Z",
+            },
+            {
+                "call": {
+                    "metadata": {"atif_step_id": 3},
+                    "model": "m2",
+                    "tools": [{"name": "exec", "parameters": {"type": "object"}}],
+                },
+                "input": [0, 1, 2, 3, 4],
+                "output": [5],
+                "started_at": "2026-05-25T11:50:20.000Z",
+                "observed_at": "2026-05-25T11:50:20.001Z",
+            },
+        ],
+    }
