@@ -6299,6 +6299,7 @@
         "properties": {
           "draft_id": {
             "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
             "type": "string"
           }
         }
@@ -31672,7 +31673,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Create dataset draft",
-        "description": "Start an empty draft for the dataset under a draft_id the caller generates (a UUID). Add to, publish and discard it by that ID, so a multi-part upload only changes its own draft. Retrying with the same draft_id succeeds; returns 409 when the dataset already has a draft with another ID.",
+        "description": "Start an empty draft for the dataset under a draft_id the caller generates (a UUID). Add to, publish and discard it by that ID, so a multi-part upload only changes its own draft. Retrying with the same draft_id succeeds; returns 409 when the dataset already has a draft with another ID, which DELETE .../draft discards if it was abandoned.",
         "parameters": [
           {
             "name": "projectId",
@@ -31778,6 +31779,78 @@
             "role": "developer"
           }
         }
+      },
+      "delete": {
+        "tags": ["V1"],
+        "summary": "Discard any dataset draft",
+        "description": "Delete the dataset's draft whatever its ID, for example one left by an upload that was killed and now blocks new drafts with 409. Its examples join no version; an upload still adding to it fails with 404. Returns whether there was a draft.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "datasetIdentifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_DATASET_IDENTIFIER"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardDatasetDraftResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "deleteV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraft",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
       }
     },
     "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/{draftId}": {
@@ -31810,6 +31883,7 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
               "type": "string"
             },
             "example": "YOUR_DRAFT_ID"
@@ -31894,6 +31968,7 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
               "type": "string"
             },
             "example": "YOUR_DRAFT_ID"
@@ -31990,7 +32065,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Publish dataset draft",
-        "description": "Add every example in the dataset's draft as one new, immutable dataset version and delete the draft. Returns 404 when the dataset has no draft with this ID.",
+        "description": "Add every example in the dataset's draft as one new, immutable dataset version and delete the draft. Returns 404 when the dataset has no draft with this ID, and 422 when the draft has no examples.",
         "parameters": [
           {
             "name": "projectId",
@@ -32016,6 +32091,7 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
               "type": "string"
             },
             "example": "YOUR_DRAFT_ID"
@@ -32034,6 +32110,34 @@
           },
           "404": {
             "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Response for status 422",
             "content": {
               "application/json": {
                 "schema": {

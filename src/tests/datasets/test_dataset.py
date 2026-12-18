@@ -5,6 +5,7 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from judgeval.data.example import Example
@@ -154,13 +155,17 @@ class TestAddExamples:
             {},
             JudgmentAPIError(422, "examples failed schema validation", None),
         ]
+        # A cleanup that cannot reach the server must not hide the real error.
+        client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id.side_effect = httpx.ConnectError(
+            "connection refused"
+        )
         ds = _make_dataset()
         ds.client = client
         with pytest.raises(JudgmentValidationError):
             ds.add_examples([Example.create(x=i) for i in range(4)], batch_size=2)
         assert (
             client.post_projects_datasets_by_dataset_identifier_draft_publish.call_count,
-            client.delete_projects_datasets_by_dataset_identifier_draft.call_count,
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id.call_count,
         ) == (0, 1)
 
     def test_an_existing_draft_stops_the_upload_which_discards_only_its_own(self):
@@ -175,7 +180,9 @@ class TestAddExamples:
         with pytest.raises(Exception, match="unpublished draft"):
             ds.add_examples([Example.create(x=i) for i in range(4)], batch_size=2)
         created = client.post_projects_datasets_by_dataset_identifier_draft
-        discarded = client.delete_projects_datasets_by_dataset_identifier_draft
+        discarded = (
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id
+        )
         assert (
             client.post_projects_datasets_by_dataset_identifier_draft_examples.call_count,
             [call.kwargs["draft_id"] for call in discarded.call_args_list],

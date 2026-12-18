@@ -259,6 +259,18 @@ class JudgmentSyncClient:
         )
 
     def delete_projects_datasets_by_dataset_identifier_draft(
+        self, project_id: str, dataset_identifier: str
+    ) -> DiscardDatasetDraftResponse:
+        return self._request(
+            "DELETE",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft",
+                self.base_url,
+            ),
+            {},
+        )
+
+    def delete_projects_datasets_by_dataset_identifier_draft_by_draft_id(
         self, project_id: str, dataset_identifier: str, draft_id: str
     ) -> DiscardDatasetDraftResponse:
         return self._request(

@@ -388,9 +388,15 @@ class Dataset:
                 if draft:
                     self._discard_draft(client, draft_id)
                 if isinstance(e, JudgmentAPIError):
+                    hint = (
+                        " If no other upload is running, Dataset.discard_draft()"
+                        " removes the draft an interrupted upload left."
+                        if e.status_code == 409
+                        else ""
+                    )
                     raise map_judgment_api_error(
                         e,
-                        f"Failed to add examples to dataset '{self.name}': {e.detail}",
+                        f"Failed to add examples to dataset '{self.name}': {e.detail}.{hint}",
                     ) from e
                 raise
 
@@ -402,17 +408,43 @@ class Dataset:
         )
 
     def _discard_draft(self, client: JudgmentSyncClient, draft_id: str) -> None:
-        """Drop the examples a failed upload left in its draft."""
+        """Drop the examples a failed upload left in its draft. Best effort, so
+        the upload's own error is the one raised."""
         try:
-            client.delete_projects_datasets_by_dataset_identifier_draft(
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id(
                 project_id=self.project_id,
                 dataset_identifier=self._identifier,
                 draft_id=draft_id,
             )
-        except JudgmentAPIError as e:
+        except Exception as e:
+            detail = e.detail if isinstance(e, JudgmentAPIError) else e
             judgeval_logger.warning(
-                f"Could not discard the draft of dataset '{self.name}': {e.detail}"
+                f"Could not discard the draft of dataset '{self.name}': {detail}"
             )
+
+    def discard_draft(self) -> bool:
+        """Discard the dataset's unpublished draft, whoever started it.
+
+        An upload that was killed before it could clean up leaves its draft
+        open, and later multi-batch uploads to the dataset fail with 409 until
+        it is gone. Only call this when no other upload is running: one that
+        is fails.
+
+        Returns:
+            Whether the dataset had a draft.
+        """
+        if not self.client:
+            return False
+        try:
+            response = self.client.delete_projects_datasets_by_dataset_identifier_draft(
+                project_id=self.project_id,
+                dataset_identifier=self._identifier,
+            )
+        except JudgmentAPIError as e:
+            raise map_judgment_api_error(
+                e, f"Failed to discard the draft of dataset '{self.name}': {e.detail}"
+            ) from e
+        return bool(response.get("discarded"))
 
     def versions(self) -> List[DatasetVersion]:
         """List all versions of this dataset, newest first.
