@@ -344,22 +344,17 @@ class Dataset:
                 info="",
             )
 
-            if draft:
-                # Publish and discard name this upload's draft, so they never
-                # touch another; a retried create finds the same draft.
-                try:
+            try:
+                if draft:
+                    # Publish and discard name this upload's draft, so they
+                    # never touch another; a retried create finds the same
+                    # draft. Creating inside the try means a create whose
+                    # response was lost is still discarded.
                     client.post_projects_datasets_by_dataset_identifier_draft(
                         project_id=self.project_id,
                         dataset_identifier=self._identifier,
                         payload={"draft_id": draft_id},
                     )
-                except JudgmentAPIError as e:
-                    raise map_judgment_api_error(
-                        e,
-                        f"Failed to add examples to dataset '{self.name}': {e.detail}",
-                    ) from e
-
-            try:
                 for batch_num, entries in enumerate(all_batches, start=1):
                     total_uploaded += len(entries)
                     progress.update(
