@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 from typing import Any, Dict, List, Optional
 
 
@@ -131,12 +132,17 @@ def _usage(metrics: Dict[str, Any]) -> Dict[str, Any]:
     tokens include reasoning without a split, so they are left out."""
     usage: Dict[str, Any] = {}
     cost = metrics.get("cost_usd")
-    if isinstance(cost, (int, float)) and cost >= 0:
+    if (
+        isinstance(cost, (int, float))
+        and not isinstance(cost, bool)
+        and math.isfinite(cost)
+        and cost >= 0
+    ):
         usage["total_cost_usd"] = cost
     prompt, cached = metrics.get("prompt_tokens"), metrics.get("cached_tokens")
-    if isinstance(cached, int) and cached >= 0:
+    if type(cached) is int and cached >= 0:
         usage["cache_read_input_tokens"] = cached
-        if isinstance(prompt, int) and prompt >= cached:
+        if type(prompt) is int and prompt >= cached:
             usage["non_cached_input_tokens"] = prompt - cached
     return usage
 
@@ -145,9 +151,21 @@ def _times(steps: List[Dict[str, Any]], start: str) -> List[str]:
     """Each step's time, strictly increasing.
 
     Calls are ordered by time, so a step with no timestamp, or one no later
-    than the step before, is placed one millisecond after that step.
+    than the step before, is placed one millisecond after that step. Steps
+    before the first timestamp are placed just before it.
     """
-    previous = _parse_time(start) if start else None
+    previous = _parse_time(start)
+    if previous is None:
+        index, first = next(
+            (
+                (index, time)
+                for index, step in enumerate(steps)
+                if (time := _parse_time(step.get("timestamp"))) is not None
+            ),
+            (0, None),
+        )
+        if first is not None:
+            previous = first - datetime.timedelta(milliseconds=index + 1)
     times: List[str] = []
     for step in steps:
         current = _parse_time(step.get("timestamp"))
@@ -169,7 +187,9 @@ def _parse_time(value: Any) -> Optional[datetime.datetime]:
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed.astimezone(datetime.timezone.utc)
+    # Times are sent in milliseconds, so they are compared in milliseconds.
+    parsed = parsed.astimezone(datetime.timezone.utc)
+    return parsed.replace(microsecond=parsed.microsecond // 1000 * 1000)
 
 
 def _is_call(step: Dict[str, Any]) -> bool:
@@ -213,7 +233,7 @@ def atif_snapshot(trajectory: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         {
             key: value
             for key, value in (entry.get("function") or entry).items()
-            if key in ("name", "description", "parameters")
+            if key in ("name", "description", "parameters") and value is not None
         }
         for entry in agent.get("tool_definitions") or []
     ]

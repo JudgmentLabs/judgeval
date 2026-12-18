@@ -334,11 +334,17 @@ def test_row_column_keys_become_ids_of_the_rows_they_name(tmp_path):
 def test_atif_trajectories_become_conversation_snapshots(tmp_path):
     trajectory = {
         "schema_version": "ATIF-v1.2",
-        "agent": {"name": "claw", "model_name": "m1"},
+        "agent": {
+            "name": "claw",
+            "model_name": "m1",
+            "tool_definitions": [
+                {"name": "exec", "description": None, "parameters": {"type": "object"}}
+            ],
+        },
         "steps": [
             {
+                # No timestamp before the first one: placed just before it.
                 "step_id": 1,
-                "timestamp": "2026-05-25T11:50:17.000Z",
                 "source": "user",
                 "message": "Find the file",
             },
@@ -439,6 +445,7 @@ def test_atif_trajectories_become_conversation_snapshots(tmp_path):
                 "call": {
                     "metadata": {"atif_step_id": 2},
                     "model": "m1",
+                    "tools": [{"name": "exec", "parameters": {"type": "object"}}],
                     "usage": {
                         "cache_read_input_tokens": 4,
                         "non_cached_input_tokens": 6,
@@ -446,11 +453,15 @@ def test_atif_trajectories_become_conversation_snapshots(tmp_path):
                 },
                 "input": [0],
                 "output": [1, 2, 3],
-                "started_at": "2026-05-25T11:50:17.000Z",
+                "started_at": "2026-05-25T11:50:19.999Z",
                 "observed_at": "2026-05-25T11:50:20.000Z",
             },
             {
-                "call": {"metadata": {"atif_step_id": 3}, "model": "m2"},
+                "call": {
+                    "metadata": {"atif_step_id": 3},
+                    "model": "m2",
+                    "tools": [{"name": "exec", "parameters": {"type": "object"}}],
+                },
                 "input": [0, 1, 2, 3, 4],
                 "output": [5],
                 "started_at": "2026-05-25T11:50:20.000Z",
