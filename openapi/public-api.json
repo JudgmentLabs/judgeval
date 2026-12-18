@@ -6262,6 +6262,36 @@
             "type": "string"
           }
         }
+      },
+      "AddDatasetDraftExamplesResponse": {
+        "type": "object",
+        "required": ["example_ids"],
+        "properties": {
+          "example_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PublishDatasetDraftResponse": {
+        "type": "object",
+        "required": ["version"],
+        "properties": {
+          "version": {
+            "type": "number"
+          }
+        }
+      },
+      "DiscardDatasetDraftResponse": {
+        "type": "object",
+        "required": ["discarded"],
+        "properties": {
+          "discarded": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -31624,6 +31654,266 @@
           "security": {
             "access": "organization",
             "role": "viewer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft": {
+      "delete": {
+        "tags": ["V1"],
+        "summary": "Discard dataset draft",
+        "description": "Delete the dataset's draft so its examples join no version. Returns whether there was a draft.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "datasetIdentifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_DATASET_IDENTIFIER"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardDatasetDraftResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "deleteV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraft",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/examples": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Add examples to dataset draft",
+        "description": "Add examples to the dataset's draft, creating it if the dataset has none. They are validated now but join no version until the draft is published, so a large upload sent in several requests becomes one version.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "datasetIdentifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_DATASET_IDENTIFIER"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsertOfflineDatasetExamplesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddDatasetDraftExamplesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Response for status 422",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftExamples",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/publish": {
+      "post": {
+        "tags": ["V1"],
+        "summary": "Publish dataset draft",
+        "description": "Add every example in the dataset's draft as one new, immutable dataset version and delete the draft. Returns 404 when the dataset has no draft.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_PROJECT_ID"
+          },
+          {
+            "name": "datasetIdentifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "YOUR_DATASET_IDENTIFIER"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishDatasetDraftResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Response for status 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftPublish",
+        "x-meta": {
+          "security": {
+            "access": "organization",
+            "role": "developer"
           }
         }
       }

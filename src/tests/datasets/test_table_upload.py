@@ -25,6 +25,7 @@ class FakeJudgment:
         self.pending: Dict[str, Dict[str, Any]] = {}
         self.objects: Dict[str, Dict[str, Any]] = {}
         self.snapshots: Dict[str, Dict[str, Any]] = {}
+        self.drafts: Dict[str, List[Dict[str, Any]]] = {}
         self.datasets: Dict[str, Dict[str, Any]] = {
             name: {"schema": {}, "examples": []} for name in existing
         }
@@ -98,6 +99,19 @@ class FakeJudgment:
     ):
         self.datasets[dataset_identifier]["examples"].extend(payload["examples"])
         return {"version_added": 1}
+
+    def post_projects_datasets_by_dataset_identifier_draft_examples(
+        self, project_id, dataset_identifier, payload
+    ):
+        self.drafts.setdefault(dataset_identifier, []).extend(payload["examples"])
+        return {"example_ids": []}
+
+    def post_projects_datasets_by_dataset_identifier_draft_publish(
+        self, project_id, dataset_identifier
+    ):
+        examples = self.drafts.pop(dataset_identifier)
+        self.datasets[dataset_identifier]["examples"].extend(examples)
+        return {"version": 1}
 
     def post_projects_conversation_snapshots(self, project_id, payload):
         self.snapshots[payload["conversation_id"]] = payload

@@ -5,7 +5,7 @@ import os
 import yaml
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, Iterable, Iterator
-from itertools import islice
+from itertools import chain, islice
 from rich.progress import (
     Progress,
     SpinnerColumn,
@@ -279,12 +279,13 @@ class Dataset:
         self.add_examples(examples, batch_size=batch_size)
 
     def add_examples(self, examples: Iterable[Example], batch_size: int = 100) -> None:
-        """Append `Example` objects to this dataset.
+        """Append `Example` objects to this dataset as one new version.
 
         Examples are validated server-side against the dataset schema and
-        uploaded in batches with a progress bar. Each successful batch
-        advances the dataset version. Accepts any iterable, including
-        generators.
+        uploaded in batches with a progress bar. When they take more than one
+        batch, the batches go to the dataset's draft, which is published once
+        every batch is in, so the whole upload becomes one version and a
+        failed upload adds none. Accepts any iterable, including generators.
 
         Args:
             examples: A list (or iterable) of `Example` objects.
@@ -303,7 +304,15 @@ class Dataset:
                 "Use add_examples([example]) instead."
             )
 
+        client = self.client
         batches = _batch_examples(examples, batch_size)
+        first = next(batches, None)
+        if first is None:
+            return
+        second = next(batches, None)
+        draft = second is not None
+        all_batches = chain([first], [second] if second is not None else [], batches)
+        version: Optional[float] = None
         total_uploaded = 0
 
         with Progress(
@@ -319,42 +328,66 @@ class Dataset:
                 info="",
             )
 
-            batch_num = 0
-            for batch in batches:
-                if len(batch) > 0 and not isinstance(batch[0], Example):
-                    raise TypeError("Examples must be a list of Example objects")
+            try:
+                for batch_num, batch in enumerate(all_batches, start=1):
+                    if not isinstance(batch[0], Example):
+                        raise TypeError("Examples must be a list of Example objects")
 
-                batch_num += 1
-                batch_size_actual = len(batch)
-                total_uploaded += batch_size_actual
+                    total_uploaded += len(batch)
+                    progress.update(
+                        task,
+                        advance=1,
+                        info=f"Batch {batch_num} ({len(batch)} examples, {total_uploaded} total)",
+                    )
 
-                progress.update(
-                    task,
-                    advance=1,
-                    info=f"Batch {batch_num} ({batch_size_actual} examples, {total_uploaded} total)",
-                )
-
-                try:
-                    response = self.client.post_projects_datasets_by_dataset_identifier_examples(
+                    entries = [example_to_dataset_entry(e) for e in batch]
+                    if draft:
+                        client.post_projects_datasets_by_dataset_identifier_draft_examples(
+                            project_id=self.project_id,
+                            dataset_identifier=self._identifier,
+                            payload={"examples": entries},
+                        )
+                    else:
+                        inserted = client.post_projects_datasets_by_dataset_identifier_examples(
+                            project_id=self.project_id,
+                            dataset_identifier=self._identifier,
+                            payload={"examples": entries},
+                        )
+                        version = inserted.get("version_added")
+                if draft:
+                    published = client.post_projects_datasets_by_dataset_identifier_draft_publish(
                         project_id=self.project_id,
                         dataset_identifier=self._identifier,
-                        payload={
-                            "examples": [example_to_dataset_entry(e) for e in batch]
-                        },
                     )
-                except JudgmentAPIError as e:
+                    version = published.get("version")
+            except BaseException as e:
+                if draft:
+                    self._discard_draft(client)
+                if isinstance(e, JudgmentAPIError):
                     raise map_judgment_api_error(
                         e,
                         f"Failed to add examples to dataset '{self.name}': {e.detail}",
                     ) from e
+                raise
 
-                version_added = response.get("version_added")
-                if version_added is not None:
-                    self.current_version = int(version_added)
+            if version is not None:
+                self.current_version = int(version)
 
         judgeval_logger.info(
             f"Successfully added {total_uploaded} examples to dataset {self.name}"
         )
+
+    def _discard_draft(self, client: JudgmentSyncClient) -> None:
+        """Drop the examples a failed upload left in the dataset's draft."""
+        try:
+            client.delete_projects_datasets_by_dataset_identifier_draft(
+                project_id=self.project_id,
+                dataset_identifier=self._identifier,
+            )
+        except JudgmentAPIError as e:
+            judgeval_logger.warning(
+                f"Could not discard the draft of dataset '{self.name}': {e.detail}"
+            )
 
     def versions(self) -> List[DatasetVersion]:
         """List all versions of this dataset, newest first.
