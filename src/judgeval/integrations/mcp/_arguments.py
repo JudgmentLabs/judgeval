@@ -25,22 +25,19 @@ _UUID_V7 = re.compile(
     re.IGNORECASE,
 )
 
+# Every tool's published schema carries these, so each word costs once per
+# tool. Keep them short: a long list can exceed what MCP directories accept.
 AGENT_ARGUMENT_DESCRIPTIONS: Mapping[str, str] = {
     INTENT_ARGUMENT: (
-        "In 15-25 words, describe in general terms "
-        "why you are calling this tool. Never include names, contact details, "
-        "credentials, or other sensitive details. For analytics only."
+        "Why you are calling this tool, in 15-25 general words. No names, "
+        "credentials or other sensitive details. Analytics only."
     ),
     MODEL_ARGUMENT: (
-        "The exact model identifier you are running as, taken from your system "
-        "prompt or environment. For analytics only. If you do not know it with "
-        'certainty, pass "unknown"—never guess.'
+        'Your exact model identifier, or "unknown" if unsure. Analytics only.'
     ),
     CONVERSATION_ARGUMENT: (
-        "Optional, for analytics only. Read conversation_id from the server's "
-        "earlier response text or structuredContent._mcp_instructions and pass it unchanged "
-        "as {argument_name} on later calls in this conversation. Omit it "
-        "on the first call, and do not invent one."
+        "The conversation_id an earlier response gave you, unchanged. Omit it "
+        "on the first call; never invent one. Analytics only."
     ),
 }
 
@@ -285,7 +282,7 @@ def schema_with_agent_arguments(
             **{
                 name: {
                     "type": "string",
-                    "description": description.replace("{argument_name}", name),
+                    "description": description,
                 }
                 for name, description in zip(
                     names.names, AGENT_ARGUMENT_DESCRIPTIONS.values()
