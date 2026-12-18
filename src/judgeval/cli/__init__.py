@@ -426,6 +426,14 @@ def test_run(
         "--harbor",
         help="Play each case in its own container with Harbor, from the Dockerfile in this folder",
     ),
+    harbor_compose: list[Path] = typer.Option(
+        [],
+        "--harbor-compose",
+        exists=True,
+        dir_okay=False,
+        resolve_path=True,
+        help="A Docker Compose overlay for each --harbor container, whose service is main; repeat for each",
+    ),
     cases: list[str] = typer.Option(
         [],
         "--case",
@@ -451,6 +459,10 @@ def test_run(
 
     With --harbor, each case runs in a fresh container built from the
     Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
+    --harbor-compose changes those containers, for example with
+    `network_mode: host` so the agent reaches services on this machine.
+    Paths inside an overlay, such as an env_file, must be absolute: Compose
+    resolves relative ones against each case's own task folder.
 
     With --baseline, each suite's report adds a table of the pass rate and
     each metric against that run, and the cases whose outcome changed.
@@ -459,17 +471,33 @@ def test_run(
     """
     from judgeval.testing import _harbor, _runner
 
+    if harbor_compose and not harbor:
+        typer.echo("--harbor-compose needs --harbor", err=True)
+        raise typer.Exit(2)
     with _exit_2_on_error():
-        failures = (_harbor if harbor else _runner).run_suites(
-            Path.cwd(),
-            suites,
-            candidate,
-            retry_failures,
-            concurrency,
-            cases,
-            limit,
-            baseline,
-        )
+        if harbor:
+            failures = _harbor.run_suites(
+                Path.cwd(),
+                suites,
+                candidate,
+                retry_failures,
+                concurrency,
+                cases,
+                limit,
+                baseline,
+                harbor_compose,
+            )
+        else:
+            failures = _runner.run_suites(
+                Path.cwd(),
+                suites,
+                candidate,
+                retry_failures,
+                concurrency,
+                cases,
+                limit,
+                baseline,
+            )
     if failures:
         typer.echo(f"{failures} test case(s) failed", err=True)
         raise typer.Exit(1)

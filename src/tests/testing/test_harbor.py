@@ -185,6 +185,22 @@ def test_case_and_limit_start_the_run_with_only_the_picked_cases(agent):
     }
 
 
+def test_compose_overlays_reach_every_container_harbor_starts(agent):
+    overlay = agent / "host-network.yaml"
+    overlay.write_text("services:\n  main:\n    network_mode: host\n")
+    with (
+        patch("judgeval.Judgeval", return_value=_client()),
+        patch.object(_harbor.shutil, "which", return_value="/usr/bin/tool"),
+        patch.object(_harbor.subprocess, "run") as run,
+    ):
+        _harbor.run_suites(agent, [], None, False, 3, compose=[overlay])
+
+    assert run.call_args_list[1].args[0][-2:] == [
+        "--extra-docker-compose",
+        str(overlay),
+    ]
+
+
 def test_run_suites_refuses_to_report_a_run_with_unscored_cases(agent):
     with pytest.raises(_runner.RunnerError, match="2 of 2 cases were not scored"):
         _run(agent, _client(scored_at=None))
