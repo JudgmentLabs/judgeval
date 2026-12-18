@@ -461,6 +461,8 @@ def test_run(
     Dockerfile here, and Harbor's job logs go to .judgment/harbor/.
     --harbor-compose changes those containers, for example with
     `network_mode: host` so the agent reaches services on this machine.
+    Paths inside an overlay, such as an env_file, must be absolute: Compose
+    resolves relative ones against each case's own task folder.
 
     With --baseline, each suite's report adds a table of the pass rate and
     each metric against that run, and the cases whose outcome changed.

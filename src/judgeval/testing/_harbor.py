@@ -179,7 +179,9 @@ def run_suites(
     ``cases`` and ``limit`` play only some of each suite's cases, as they do
     without Harbor. Each file in ``compose`` is a Docker Compose overlay for
     every container, whose service is ``main``: for example
-    ``network_mode: host``, so the agent reaches services on the host. Returns
+    ``network_mode: host``, so the agent reaches services on the host. Compose
+    resolves relative paths inside an overlay, such as an ``env_file``,
+    against each task's own folder, so give such paths absolutely. Returns
     how many cases failed.
     """
     from judgeval import Judgeval
