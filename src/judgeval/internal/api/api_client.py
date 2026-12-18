@@ -219,51 +219,52 @@ class JudgmentSyncClient:
         )
 
     def post_projects_datasets_by_dataset_identifier_draft(
-        self, project_id: str, dataset_identifier: str
-    ) -> CreateDatasetDraftResponse:
+        self, project_id: str, dataset_identifier: str, payload: DatasetDraft
+    ) -> DatasetDraft:
         return self._request(
             "POST",
             url_for(
                 f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft",
                 self.base_url,
             ),
-            {},
+            payload,
         )
 
     def post_projects_datasets_by_dataset_identifier_draft_examples(
         self,
         project_id: str,
         dataset_identifier: str,
+        draft_id: str,
         payload: InsertOfflineDatasetExamplesRequest,
     ) -> AddDatasetDraftExamplesResponse:
         return self._request(
             "POST",
             url_for(
-                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft/examples",
+                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft/{encode_path_segment(draft_id)}/examples",
                 self.base_url,
             ),
             payload,
         )
 
     def post_projects_datasets_by_dataset_identifier_draft_publish(
-        self, project_id: str, dataset_identifier: str
+        self, project_id: str, dataset_identifier: str, draft_id: str
     ) -> PublishDatasetDraftResponse:
         return self._request(
             "POST",
             url_for(
-                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft/publish",
+                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft/{encode_path_segment(draft_id)}/publish",
                 self.base_url,
             ),
             {},
         )
 
     def delete_projects_datasets_by_dataset_identifier_draft(
-        self, project_id: str, dataset_identifier: str
+        self, project_id: str, dataset_identifier: str, draft_id: str
     ) -> DiscardDatasetDraftResponse:
         return self._request(
             "DELETE",
             url_for(
-                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft",
+                f"/v1/projects/{encode_path_segment(project_id)}/datasets/{encode_path_segment(dataset_identifier)}/draft/{encode_path_segment(draft_id)}",
                 self.base_url,
             ),
             {},

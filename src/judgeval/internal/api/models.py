@@ -1619,8 +1619,8 @@ class DiscardDatasetDraftResponse(TypedDict):
     discarded: bool
 
 
-class CreateDatasetDraftResponse(TypedDict):
-    created: bool
+class DatasetDraft(TypedDict):
+    draft_id: str
 
 
 class GetPreprocessingScriptVersionResponseRevision(TypedDict):

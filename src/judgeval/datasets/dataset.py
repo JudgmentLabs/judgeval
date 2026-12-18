@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import uuid
 import os
 import yaml
 from dataclasses import dataclass, field
@@ -327,6 +328,7 @@ class Dataset:
         draft = second is not None
         all_batches = chain([first], [second] if second is not None else [], batches)
         version: Optional[float] = None
+        draft_id = str(uuid.uuid4())
         total_uploaded = 0
 
         with Progress(
@@ -343,12 +345,13 @@ class Dataset:
             )
 
             if draft:
-                # Owning a new draft means publish and discard below touch
-                # only this upload's examples.
+                # Publish and discard name this upload's draft, so they never
+                # touch another; a retried create finds the same draft.
                 try:
                     client.post_projects_datasets_by_dataset_identifier_draft(
                         project_id=self.project_id,
                         dataset_identifier=self._identifier,
+                        payload={"draft_id": draft_id},
                     )
                 except JudgmentAPIError as e:
                     raise map_judgment_api_error(
@@ -369,6 +372,7 @@ class Dataset:
                         client.post_projects_datasets_by_dataset_identifier_draft_examples(
                             project_id=self.project_id,
                             dataset_identifier=self._identifier,
+                            draft_id=draft_id,
                             payload={"examples": entries},
                         )
                     else:
@@ -382,11 +386,12 @@ class Dataset:
                     published = client.post_projects_datasets_by_dataset_identifier_draft_publish(
                         project_id=self.project_id,
                         dataset_identifier=self._identifier,
+                        draft_id=draft_id,
                     )
                     version = published.get("version")
             except BaseException as e:
                 if draft:
-                    self._discard_draft(client)
+                    self._discard_draft(client, draft_id)
                 if isinstance(e, JudgmentAPIError):
                     raise map_judgment_api_error(
                         e,
@@ -401,12 +406,13 @@ class Dataset:
             f"Successfully added {total_uploaded} examples to dataset {self.name}"
         )
 
-    def _discard_draft(self, client: JudgmentSyncClient) -> None:
-        """Drop the examples a failed upload left in the dataset's draft."""
+    def _discard_draft(self, client: JudgmentSyncClient, draft_id: str) -> None:
+        """Drop the examples a failed upload left in its draft."""
         try:
             client.delete_projects_datasets_by_dataset_identifier_draft(
                 project_id=self.project_id,
                 dataset_identifier=self._identifier,
+                draft_id=draft_id,
             )
         except JudgmentAPIError as e:
             judgeval_logger.warning(

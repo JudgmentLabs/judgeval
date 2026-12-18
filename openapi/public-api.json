@@ -6293,12 +6293,13 @@
           }
         }
       },
-      "CreateDatasetDraftResponse": {
+      "DatasetDraft": {
         "type": "object",
-        "required": ["created"],
+        "required": ["draft_id"],
         "properties": {
-          "created": {
-            "type": "boolean"
+          "draft_id": {
+            "format": "uuid",
+            "type": "string"
           }
         }
       }
@@ -31671,7 +31672,7 @@
       "post": {
         "tags": ["V1"],
         "summary": "Create dataset draft",
-        "description": "Start an empty draft for the dataset, so a multi-part upload publishes or discards only the examples it adds. Returns 409 when the dataset already has a draft.",
+        "description": "Start an empty draft for the dataset under a draft_id the caller generates (a UUID). Add to, publish and discard it by that ID, so a multi-part upload only changes its own draft. Retrying with the same draft_id succeeds; returns 409 when the dataset already has a draft with another ID.",
         "parameters": [
           {
             "name": "projectId",
@@ -31692,13 +31693,23 @@
             "example": "YOUR_DATASET_IDENTIFIER"
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetDraft"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Response for status 200",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateDatasetDraftResponse"
+                  "$ref": "#/components/schemas/DatasetDraft"
                 }
               }
             }
@@ -31767,11 +31778,13 @@
             "role": "developer"
           }
         }
-      },
+      }
+    },
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/{draftId}": {
       "delete": {
         "tags": ["V1"],
         "summary": "Discard dataset draft",
-        "description": "Delete the dataset's draft so its examples join no version. Returns whether there was a draft.",
+        "description": "Delete the dataset's draft with this ID so its examples join no version. Returns whether there was such a draft.",
         "parameters": [
           {
             "name": "projectId",
@@ -31790,6 +31803,16 @@
               "type": "string"
             },
             "example": "YOUR_DATASET_IDENTIFIER"
+          },
+          {
+            "name": "draftId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "example": "YOUR_DRAFT_ID"
           }
         ],
         "responses": {
@@ -31832,7 +31855,7 @@
             }
           }
         },
-        "operationId": "deleteV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraft",
+        "operationId": "deleteV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftByDraftId",
         "x-meta": {
           "security": {
             "access": "organization",
@@ -31841,11 +31864,11 @@
         }
       }
     },
-    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/examples": {
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/{draftId}/examples": {
       "post": {
         "tags": ["V1"],
         "summary": "Add examples to dataset draft",
-        "description": "Add examples to the dataset's draft, creating it if the dataset has none. They are validated now but join no version until the draft is published, so a large upload sent in several requests becomes one version.",
+        "description": "Add examples to the dataset's draft. They are validated now but join no version until the draft is published, so a large upload sent in several requests becomes one version. Returns 404 when the dataset has no draft with this ID, for example because it was published or discarded.",
         "parameters": [
           {
             "name": "projectId",
@@ -31864,6 +31887,16 @@
               "type": "string"
             },
             "example": "YOUR_DATASET_IDENTIFIER"
+          },
+          {
+            "name": "draftId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "example": "YOUR_DRAFT_ID"
           }
         ],
         "requestBody": {
@@ -31944,7 +31977,7 @@
             }
           }
         },
-        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftExamples",
+        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftByDraftIdExamples",
         "x-meta": {
           "security": {
             "access": "organization",
@@ -31953,11 +31986,11 @@
         }
       }
     },
-    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/publish": {
+    "/v1/projects/{projectId}/datasets/{datasetIdentifier}/draft/{draftId}/publish": {
       "post": {
         "tags": ["V1"],
         "summary": "Publish dataset draft",
-        "description": "Add every example in the dataset's draft as one new, immutable dataset version and delete the draft. Returns 404 when the dataset has no draft.",
+        "description": "Add every example in the dataset's draft as one new, immutable dataset version and delete the draft. Returns 404 when the dataset has no draft with this ID.",
         "parameters": [
           {
             "name": "projectId",
@@ -31976,6 +32009,16 @@
               "type": "string"
             },
             "example": "YOUR_DATASET_IDENTIFIER"
+          },
+          {
+            "name": "draftId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "example": "YOUR_DRAFT_ID"
           }
         ],
         "responses": {
@@ -32018,7 +32061,7 @@
             }
           }
         },
-        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftPublish",
+        "operationId": "postV1ProjectsByProjectIdDatasetsByDatasetIdentifierDraftByDraftIdPublish",
         "x-meta": {
           "security": {
             "access": "organization",
