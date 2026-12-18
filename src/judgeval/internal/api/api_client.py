@@ -513,8 +513,9 @@ class JudgmentSyncClient:
             payload,
         )
 
-    # The dataset object upload routes are hidden from the public spec while
-    # they sit behind the tests_redesign flag, so they have no generated models.
+    # The dataset object upload and conversation snapshot routes are hidden
+    # from the public spec while they sit behind the tests_redesign flag, so
+    # they have no generated models.
     def post_projects_dataset_objects_uploads(
         self, project_id: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -534,6 +535,18 @@ class JudgmentSyncClient:
             "POST",
             url_for(
                 f"/v1/projects/{encode_path_segment(project_id)}/dataset-objects/uploads/{encode_path_segment(upload_id)}/complete",
+                self.base_url,
+            ),
+            payload,
+        )
+
+    def post_projects_conversation_snapshots(
+        self, project_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/conversation-snapshots",
                 self.base_url,
             ),
             payload,
