@@ -1607,6 +1607,22 @@ class PublicSqlSchemaResponse(TypedDict):
     schema: str
 
 
+class AddDatasetDraftExamplesResponse(TypedDict):
+    example_ids: list[str]
+
+
+class PublishDatasetDraftResponse(TypedDict):
+    version: float
+
+
+class DiscardDatasetDraftResponse(TypedDict):
+    discarded: bool
+
+
+class DatasetDraft(TypedDict):
+    draft_id: str
+
+
 class GetPreprocessingScriptVersionResponseRevision(TypedDict):
     id: str
     artifact_id: str
