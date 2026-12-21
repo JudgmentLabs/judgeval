@@ -196,8 +196,6 @@ def split_subagents(trajectory: Json) -> tuple[list[Json], list[Json]]:
     subagents: dict[str, list[Json]] = {}
     for step in trajectory["steps"]:
         extra = step.get("extra") or {}
-        if step.get("is_copied_context"):
-            continue
         step = with_named_calls(step)
         if extra.get("is_sidechain"):
             subagents.setdefault(extra.get("agent_id") or "subagent", []).append(
@@ -209,6 +207,36 @@ def split_subagents(trajectory: Json) -> tuple[list[Json], list[Json]]:
         {"trajectory_id": agent_id, "agent": {"name": "subagent"}, "steps": own_steps}
         for agent_id, own_steps in subagents.items()
     ]
+
+
+def is_new(step: Json) -> bool:
+    """False for a step from an earlier run, which is only context for this one."""
+    return not step.get("is_copied_context")
+
+
+def every_step(trajectory: Json) -> Iterator[Json]:
+    yield from trajectory["steps"]
+    for child in trajectory.get("subagent_trajectories") or []:
+        yield from every_step(child)
+
+
+def mark_repeated_steps(trajectories: list[Json]) -> None:
+    """Mark the steps that a resumed run logged again. Some agents, such as Pi, mark their own."""
+
+    def ended(trajectory: Json) -> str:
+        return max((s.get("timestamp") or "" for s in trajectory["steps"]), default="")
+
+    seen: set[tuple[str, str, str]] = set()
+    for trajectory in sorted(trajectories, key=ended):
+        keys = set()
+        for step in every_step(trajectory):
+            if not step.get("timestamp"):
+                continue
+            key = (step["timestamp"], step["source"], json.dumps(step.get("message")))
+            if key in seen:
+                step["is_copied_context"] = True
+            keys.add(key)
+        seen |= keys
 
 
 def step_times(steps: list[Json], fallback: int) -> list[int]:
@@ -227,6 +255,18 @@ def is_model_call(step: Json) -> bool:
     return step["source"] == "agent" and step.get("llm_call_count") != 0
 
 
+def replaced_context(step: Json) -> Optional[list[Json]]:
+    """What the agent's context became, if this step records that it was compacted."""
+    management = (step.get("extra") or {}).get("context_management") or {}
+    if management.get("boundary") != "replace":
+        return None
+    return [
+        {"type": "message", "role": "system", "content": parts(result["content"])}
+        for result in step["observation"]["results"]
+        if result.get("content")
+    ]
+
+
 def conversation_steps(
     steps: list[Json],
 ) -> Iterator[tuple[Json, list[Json], list[Json], Optional[list[Json]]]]:
@@ -240,6 +280,11 @@ def conversation_steps(
     for step in steps:
         said, returned = step_items(step)
         yield step, said, fresh, history if size <= WINDOW_LIMIT else None
+        replacement = replaced_context(step)
+        if replacement is not None:
+            history = fresh = replacement
+            size = len(json.dumps(replacement))
+            continue
         history = history + said + returned
         fresh = returned if is_model_call(step) else fresh + said + returned
         size += len(json.dumps(said + returned))
@@ -325,12 +370,13 @@ def trajectory_spans(
         t["trajectory_id"]: t for t in trajectory.get("subagent_trajectories") or []
     }
     times = step_times(steps, bounds[0] if bounds else trace.started)
-    known = [*times, *bounds] or [trace.started]
+    own = [(step, time) for step, time in zip(steps, times) if is_new(step)]
+    known = [*(time for _, time in own), *bounds] or [trace.started]
     start, end = min(known), max(known)
     end = max(end, start + SHORTEST_SPAN)
     root_id = digest(16, trace.trace_id, conversation_id, "root")
     prompts, answers = (
-        [s for s in steps if s["source"] == source and s.get("message")]
+        [s for s, _ in own if s["source"] == source and s.get("message")]
         for source in ("user", "agent")
     )
     attributes = {
@@ -353,12 +399,11 @@ def trajectory_spans(
     ]
 
     for index, (step, said, fresh, history) in enumerate(conversation_steps(steps)):
+        if not is_new(step):
+            continue
         # Harbor records one time per step, so durations are the gaps between steps.
-        before, at, after = (
-            times[max(index - 1, 0)],
-            times[index],
-            [*times, end][index + 1],
-        )
+        at, after = times[index], [*times, end][index + 1]
+        before = times[index - 1] if index and is_new(steps[index - 1]) else at
         if is_model_call(step):
             model = step.get("model_name") or agent.get("model_name")
             attributes = model_attributes(
@@ -380,9 +425,9 @@ def trajectory_spans(
         spans += tool_spans(trace, step, children, conversation_id, root_id, at, after)
     # Harbor never says which tool call started a Claude Code subagent, and cannot always tell for Codex.
     for subagent in [*subagents, *children.values()]:
-        spans += trajectory_spans(
-            trace, subagent, f"{conversation_id}/{subagent['trajectory_id']}", root_id
-        )
+        if any(map(is_new, subagent["steps"])):
+            subagent_id = f"{conversation_id}/{subagent['trajectory_id']}"
+            spans += trajectory_spans(trace, subagent, subagent_id, root_id)
     return spans
 
 
@@ -520,6 +565,7 @@ def trial_traces(folder: Path, run: Json) -> list[list[Json]]:
     result = json.loads((folder / "result.json").read_text())
     labels, failure = trial_labels(result, run), first_failure(result)
     traces: list[list[Json]] = []
+    trajectories: dict[str, Json] = {}
     # Oddish's pull also puts a copy at the top of each trial, and a judge can leave one in verifier/.
     for path in sorted(folder.rglob("agent/trajectory.json")):
         if not readable(path, folder):
@@ -528,8 +574,11 @@ def trial_traces(folder: Path, run: Json) -> list[list[Json]]:
         antigravity_log = path.with_name("antigravity-stream.jsonl")
         if readable(antigravity_log, folder):
             add_antigravity_usage(trajectory, antigravity_log)
+        trajectories[path.relative_to(folder).as_posix()] = trajectory
+    mark_repeated_steps(list(trajectories.values()))
+    for path_in_trial, trajectory in trajectories.items():
         # A multi-step trial saves one trajectory per step, so the path is part of the identity.
-        identity = (result["id"], path.relative_to(folder).as_posix())
+        identity = (result["id"], path_in_trial)
         trace = Trace(
             digest(32, *identity), result["id"], nanos(result["started_at"]), labels
         )

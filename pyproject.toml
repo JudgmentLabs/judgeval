@@ -41,7 +41,7 @@ Issues = "https://github.com/JudgmentLabs/judgeval/issues"
 judgeval = "judgeval.cli:app"
 
 [project.entry-points."harbor.plugins"]
-judgment = "judgeval.integrations.harbor:JudgmentPlugin"
+judgment = "judgeval.integrations.harbor.plugin:JudgmentPlugin"
 
 [build-system]
 requires = ["hatchling"]

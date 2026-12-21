@@ -358,3 +358,68 @@ def test_a_trajectory_with_only_copied_steps_is_still_sent(spans_of):
         "steps": [{**TRAJECTORY["steps"][0], "is_copied_context": True}],
     }
     assert [s["name"] for s in spans_of(RESULT, trajectory)] == ["codex"]
+
+
+def test_a_resumed_run_sends_only_its_new_calls_with_the_earlier_ones_as_input(
+    tmp_path,
+):
+    """Codex logs the whole session again in each step of a multi-step trial."""
+    first = copy.deepcopy(TRAJECTORY)
+    resumed = copy.deepcopy(TRAJECTORY)
+    resumed["steps"] += [
+        {
+            "step_id": 4,
+            "source": "user",
+            "message": "Now test it",
+            "timestamp": "2026-12-21T00:01:00Z",
+        },
+        {
+            "step_id": 5,
+            "source": "agent",
+            "message": "Tested",
+            "timestamp": "2026-12-21T00:01:05Z",
+        },
+    ]
+    write_trial(tmp_path, trajectory=None)
+    # Named so that they sort in the wrong order.
+    for name, trajectory in (("b-first", first), ("a-second", resumed)):
+        write_trial(tmp_path / "steps" / name, trajectory=trajectory)
+    second_spans, first_spans = trials.trial_traces(tmp_path, RUN)
+
+    assert len(first_spans) == 6
+    assert [s["name"] for s in second_spans] == ["codex", "gpt"]
+    root, call = second_spans
+    assert root["begin"] == trials.nanos("2026-12-21T00:01:00Z")
+    assert root["attributes"]["judgment.input"] == "Now test it"
+    seen = json.loads(call["attributes"]["judgment.conversation.observation"])["input"]
+    assert [item["type"] for item in seen] == [
+        "message",
+        "tool_call",
+        "tool_result",
+        "message",
+        "message",
+    ]
+
+
+def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(spans_of):
+    trajectory = copy.deepcopy(TRAJECTORY)
+    trajectory["steps"][2:2] = [
+        {
+            "step_id": 8,
+            "source": "system",
+            "message": "Compacted",
+            "extra": {"context_management": {"boundary": "replace"}},
+        },
+        {"step_id": 9, "source": "user", "message": "Summary"},
+    ]
+    last = spans_of(RESULT, trajectory)[-1]["attributes"]
+    expected = [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "text", "text": "Summary"}],
+        }
+    ]
+    observation = json.loads(last["judgment.conversation.observation"])
+    assert observation["input"] == expected
+    assert json.loads(last["judgment.input"]) == expected

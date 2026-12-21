@@ -16,7 +16,8 @@ import pytest
 from typer.testing import CliRunner
 
 from judgeval.cli import app
-from judgeval.integrations.harbor import JudgmentPlugin, _upload
+from judgeval.integrations.harbor import _upload
+from judgeval.integrations.harbor.plugin import JudgmentPlugin
 
 from .test_trials import RESULT, write_trial
 
@@ -208,7 +209,10 @@ def test_an_outage_at_the_start_is_not_retried_until_the_job_ends(judgment, run_
 
 
 def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
-    """Harbor's agents read it, so a value from .env could change the run."""
+    """Harbor's agents read it, so a value from .env could change the run.
+
+    `judgeval harbor import` has no agent, and may need a proxy set in .env.
+    """
     (tmp_path / ".env").write_text(
         "JUDGMENT_API_KEY=from-file\nCLAUDE_CODE_MAX_OUTPUT_TOKENS=1\nKEPT=file\n"
     )
@@ -216,8 +220,9 @@ def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
     script.write_text(
         "import os\n"
         "before = dict(os.environ)\n"
-        "from judgeval.integrations.harbor import JudgmentPlugin, _upload\n"
-        "JudgmentPlugin('p')\n"
+        "from judgeval.integrations.harbor import _import, _upload\n"
+        "print(os.environ['CLAUDE_CODE_MAX_OUTPUT_TOKENS'])\n"
+        "import judgeval.integrations.harbor.plugin\n"
         "print(dict(os.environ) == before, _upload.JUDGMENT_API_KEY)\n"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("JUDGMENT_")}
@@ -229,7 +234,7 @@ def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
         text=True,
         check=True,
     )
-    assert result.stdout == "True from-file\n"
+    assert result.stdout == "1\nTrue from-file\n"
 
 
 def test_harbor_finds_the_plugin_by_name():

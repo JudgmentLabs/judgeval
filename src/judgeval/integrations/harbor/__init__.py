@@ -2,11 +2,8 @@
 
     harbor run ... --plugin judgment --plugin-kwarg project_name=PROJECT
 
-Harbor finds ``JudgmentPlugin`` through the ``harbor.plugins`` entry point. It
-runs in the Harbor process, never in the sandbox, so the task and the agent are
-unchanged. For runs that already finished, use ``judgeval harbor import``.
+Harbor finds ``plugin.JudgmentPlugin`` through the ``harbor.plugins`` entry
+point. It runs in the Harbor process, never in the sandbox, so the task and the
+agent are unchanged. It is not imported here, because importing it changes the
+environment. For finished runs, use ``judgeval harbor import``.
 """
-
-from judgeval.integrations.harbor._plugin import JudgmentPlugin
-
-__all__ = ["JudgmentPlugin"]
