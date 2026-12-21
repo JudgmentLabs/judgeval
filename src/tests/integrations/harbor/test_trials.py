@@ -408,7 +408,14 @@ def test_a_resumed_run_sends_only_its_new_calls_with_the_earlier_ones_as_input(
     ]
 
 
-def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(spans_of):
+@pytest.mark.parametrize(
+    "recorded, system_prompt",
+    [([], "Be careful"), ([{"content": "Be quick"}], "Be quick")],
+    ids=["vibe records no new context", "the new context is recorded"],
+)
+def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(
+    spans_of, recorded, system_prompt
+):
     trajectory = copy.deepcopy(TRAJECTORY)
     trajectory["steps"].insert(
         0, {"step_id": 7, "source": "system", "message": "Be careful"}
@@ -419,14 +426,17 @@ def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(spans_of):
             "source": "system",
             "message": "Compacted",
             "extra": {"context_management": {"boundary": "replace"}},
+            "observation": {"results": recorded},
         },
         {"step_id": 9, "source": "user", "message": "Summary"},
     ]
     last = spans_of(RESULT, trajectory)[-1]["attributes"]
-    system_prompt, summary = (
+    system, summary = (
         {"type": "message", "role": role, "content": [{"type": "text", "text": text}]}
-        for role, text in (("system", "Be careful"), ("user", "Summary"))
+        for role, text in (("system", system_prompt), ("user", "Summary"))
     )
     observation = json.loads(last["judgment.conversation.observation"])
-    assert observation["input"] == [system_prompt, summary]
-    assert json.loads(last["judgment.input"]) == [summary]
+    assert observation["input"] == [system, summary]
+    assert json.loads(last["judgment.input"]) == ([system] if recorded else []) + [
+        summary
+    ]

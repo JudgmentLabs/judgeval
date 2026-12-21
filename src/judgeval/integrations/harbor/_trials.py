@@ -277,7 +277,7 @@ def conversation_steps(
     history: list[Json] = []
     fresh: list[Json] = []
     size = 0
-    # The system prompt is logged once, but still sent after a compaction.
+    # Vibe logs its system prompt once and still sends it after a compaction, whose record is empty.
     system_prompt = [
         item
         for step in takewhile(
@@ -290,7 +290,7 @@ def conversation_steps(
         yield step, said, fresh, history if size <= WINDOW_LIMIT else None
         replacement = replaced_context(step)
         if replacement is not None:
-            history, fresh = system_prompt + replacement, replacement
+            history, fresh = replacement or system_prompt, replacement
             size = len(json.dumps(history))
             continue
         history = history + said + returned
