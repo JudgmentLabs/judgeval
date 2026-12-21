@@ -574,15 +574,12 @@ def trial_traces(folder: Path, run: Json) -> list[list[Json]]:
     labels, failure = trial_labels(result, run), first_failure(result)
     traces: list[list[Json]] = []
     trajectories: dict[str, Json] = {}
-    run_order = [step["step_name"] for step in result.get("step_results") or []]
-
-    def position(path: Path) -> tuple[int, Path]:
-        step_name = path.parent.parent.name
-        known = step_name in run_order
-        return run_order.index(step_name) if known else len(run_order), path
-
-    # Oddish's pull also puts a copy at the top of each trial, and a judge can leave one in verifier/.
-    for path in sorted(folder.rglob("agent/trajectory.json"), key=position):
+    # Only where Harbor saves them, in the order the steps ran. The agent could have
+    # saved others elsewhere in the trial that pass for its own.
+    steps = [
+        folder / "steps" / s["step_name"] for s in result.get("step_results") or []
+    ]
+    for path in [part / "agent" / "trajectory.json" for part in [*steps, folder]]:
         if not readable(path, folder):
             continue
         trajectory = json.loads(path.read_text())

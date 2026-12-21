@@ -94,7 +94,7 @@ def write_trial(trial: Path, result=RESULT, trajectory=TRAJECTORY, antigravity_l
     if trajectory:
         (agent / "trajectory.json").write_text(json.dumps(trajectory))
     (agent / "antigravity-stream.jsonl").write_text(antigravity_log)
-    (trial / "config.json").write_text("{}")
+    (trial / "config.json").write_text(json.dumps({"trial_name": trial.name}))
     (trial / "result.json").write_text(json.dumps(result))
 
 

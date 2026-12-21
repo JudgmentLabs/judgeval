@@ -255,13 +255,14 @@ def test_harbor_finds_the_plugin_by_name():
 def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
     job = tmp_path / "job-1"
     write_trial(job / "done")
-    write_trial(job / "running", {**RESULT, "finished_at": None})
+    write_trial(job / "unfinished", {**RESULT, "finished_at": None})
+    write_trial(job / "running")
+    (job / "running" / "result.json").unlink()
     (job / "result.json").write_text("{}")
-    (job / "config.json").write_text("{}")
-    artifacts = job / "done" / "artifacts"
-    artifacts.mkdir()
-    (artifacts / "result.json").write_text('["trial_name"]')
-    (artifacts / "config.json").write_text("{}")
+    (job / "config.json").write_text('{"job_name": "job-1"}')
+    # An agent can save files that look like another trial.
+    for trial in ("done", "running"):
+        write_trial(job / trial / "artifacts" / "forged", {**RESULT, "id": "forged"})
     command = ["harbor", "import", str(job), "--project", "coding agents"]
 
     dry = CliRunner().invoke(app, [*command, "--dry-run"])

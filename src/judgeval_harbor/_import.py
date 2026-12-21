@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from judgeval_harbor._trials import trial_traces
 from judgeval_harbor._upload import UploadError
@@ -21,27 +21,44 @@ def import_trials(
     Raises ``UploadError`` when nothing can be sent, such as with a wrong key.
     """
     found = failed = 0
-    for path in sorted(folder.rglob("result.json")):
-        # An agent can save a result.json of its own among its artifacts.
-        if path.is_symlink() or not path.with_name("config.json").is_file():
-            continue
+    for trial in _trial_folders(folder):
+        found += 1
         try:
-            result = json.loads(path.read_text())
-            if not isinstance(result, dict) or "trial_name" not in result:
-                continue  # The job's own result, not a trial's.
-            found += 1
-            if result.get("finished_at"):
-                _import_trial(path.parent, labels, send)
+            result_path = trial / "result.json"
+            if (
+                result_path.is_file()
+                and json.loads(result_path.read_text())["finished_at"]
+            ):
+                _import_trial(trial, labels, send)
             else:
-                print(f"running, skipped: {path.parent}")
+                print(f"running, skipped: {trial}")
         except Exception as error:
             failed += 1
-            print(f"failed: {path.parent}: {error}")
+            print(f"failed: {trial}: {error}")
             if send and isinstance(error, UploadError):
-                send(
-                    []
-                )  # Fails too, and ends the import, unless only this trial is refused.
+                # Fails too, and ends the import, unless only this trial is refused.
+                send([])
     return found, failed
+
+
+def _trial_folders(folder: Path) -> Iterator[Path]:
+    """The trials in ``folder``. Never looks inside one, where the agent could
+    have saved files that pass for another trial."""
+    if _is_trial(folder):
+        yield folder
+        return
+    for child in sorted(folder.iterdir()):
+        if child.is_dir() and not child.is_symlink():
+            yield from _trial_folders(child)
+
+
+def _is_trial(folder: Path) -> bool:
+    """Harbor names the trial in the config it writes there. A job's has no such name."""
+    try:
+        config = json.loads((folder / "config.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and "trial_name" in config
 
 
 def _import_trial(folder: Path, labels: dict[str, Any], send: Optional[Send]) -> None:
