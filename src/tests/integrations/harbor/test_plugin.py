@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.metadata import entry_points
+from types import SimpleNamespace
+
+import pytest
+from typer.testing import CliRunner
+
+from judgeval.cli import app
+from judgeval.integrations.harbor import JudgmentPlugin, _upload
+
+from .test_trials import RESULT, write_trial
+
+
+class Judgment:
+    """A stand-in server that answers each request with the next status."""
+
+    def __init__(self):
+        self.replies, self.received, self.projects = [], [], []
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                status, reply = test.replies.pop(0), {}
+                if self.path == "/v1/projects/resolve/":
+                    test.projects.append(json.loads(body)["project_name"])
+                    reply = {"project_id": "p1"}
+                elif status == 200:
+                    assert self.headers["X-Project-Id"] == "p1"
+                    [resource] = json.loads(gzip.decompress(body))["resourceSpans"]
+                    test.received += resource["scopeSpans"][0]["spans"]
+                self.send_response(status)
+                self.send_header("Retry-After", "3")
+                self.end_headers()
+                self.wfile.write(json.dumps(reply).encode())
+
+            def log_message(self, *_):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def labels(self):
+        """The labels of each span received."""
+        return [
+            {a["key"]: a["value"].get("stringValue") for a in span["attributes"]}
+            for span in self.received
+        ]
+
+    def attempts(self):
+        """The attempt each span received came from."""
+        return [labels["judgment.session_id"] for labels in self.labels()]
+
+
+@pytest.fixture
+def judgment(monkeypatch):
+    judgment = Judgment()
+    monkeypatch.setattr(_upload, "JUDGMENT_API_KEY", "key")
+    monkeypatch.setattr(_upload, "JUDGMENT_ORG_ID", "org")
+    monkeypatch.setattr(_upload, "JUDGMENT_API_URL", judgment.url)
+    thread = threading.Thread(target=judgment.server.serve_forever)
+    thread.start()
+    yield judgment
+    judgment.server.shutdown()
+    thread.join()
+    judgment.server.server_close()
+
+
+@pytest.fixture
+def run_job(tmp_path):
+    """Runs one trial, given the errors that each of its attempts recorded."""
+
+    async def run(plugin, attempts, max_retries):
+        callbacks: list = []
+        config = SimpleNamespace(
+            job_name="job-1",
+            retry=SimpleNamespace(
+                max_retries=max_retries, is_retryable=lambda name: name != "Timeout"
+            ),
+        )
+        await plugin.on_job_start(
+            SimpleNamespace(config=config, on_trial_ended=callbacks.append)
+        )
+        for number, errors in enumerate(attempts):
+            result = {**RESULT, "id": f"attempt-{number}", "source": "terminal-bench"}
+            write_trial(tmp_path / "trial", result)
+            recorded = [SimpleNamespace(exception_type=name) for name in errors]
+            await callbacks[0](
+                SimpleNamespace(
+                    result=SimpleNamespace(recorded_exceptions=lambda: recorded),
+                    config=SimpleNamespace(trials_dir=tmp_path, trial_name="trial"),
+                )
+            )
+        await plugin.on_job_end(None)
+
+    return lambda plugin, attempts=((),), max_retries=0: asyncio.run(
+        run(plugin, attempts, max_retries)
+    )
+
+
+def test_a_failed_upload_does_not_break_the_run_and_is_sent_at_the_end(
+    judgment, run_job
+):
+    judgment.replies = [200, 200, 503, 200]
+    run_job(JudgmentPlugin("coding agents", customer="acme", user=""))
+    assert judgment.projects == ["coding agents"]
+    assert judgment.attempts() == ["attempt-0"] * 6
+    names = (
+        "harbor.benchmark",
+        "harbor.experiment",
+        "judgment.customer_id",
+        "judgment.customer_user_id",
+    )
+    assert [judgment.labels()[-1].get(name) for name in names] == [
+        "terminal-bench",
+        "job-1",
+        "acme",
+        None,
+    ]
+
+
+def test_a_rate_limited_upload_waits_as_long_as_judgment_asks(
+    judgment, run_job, monkeypatch
+):
+    waits: list = []
+    monkeypatch.setattr(_upload.time, "sleep", waits.append)
+    judgment.replies = [429, 200, 200, 429, 200]
+    run_job(JudgmentPlugin("p"))
+    assert waits == [3, 3]
+    assert judgment.attempts() == ["attempt-0"] * 6
+
+
+@pytest.mark.parametrize("last", [(), ("error",)])
+def test_a_retried_trial_is_sent_once_with_its_last_attempt(judgment, run_job, last):
+    judgment.replies = [200, 200, 200]
+    run_job(JudgmentPlugin("p"), attempts=(("error",), last), max_retries=1)
+    assert judgment.attempts() == ["attempt-1"] * 6
+
+
+def test_an_error_harbor_never_retries_is_sent_without_waiting_for_the_job(
+    judgment, run_job
+):
+    # Were it held until the job ended, the 503 would leave it unsent.
+    judgment.replies = [200, 200, 503, 200]
+    run_job(JudgmentPlugin("p"), attempts=(("Timeout",),), max_retries=1)
+    assert judgment.attempts() == ["attempt-0"] * 6
+
+
+def test_a_refused_key_stops_the_job_before_any_trial(judgment, run_job):
+    judgment.replies = [401]
+    with pytest.raises(SystemExit, match="no trial was started"):
+        run_job(JudgmentPlugin("p"))
+
+
+def test_an_outage_at_the_start_is_not_retried_until_the_job_ends(judgment, run_job):
+    judgment.replies = [503, 200, 200]
+    run_job(JudgmentPlugin("p"))
+    assert judgment.attempts() == ["attempt-0"] * 6
+
+
+def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
+    """Harbor's agents read it, so a value from .env could change the run."""
+    (tmp_path / ".env").write_text(
+        "JUDGMENT_API_KEY=from-file\nCLAUDE_CODE_MAX_OUTPUT_TOKENS=1\nKEPT=file\n"
+    )
+    script = tmp_path / "run.py"
+    script.write_text(
+        "import os\n"
+        "before = dict(os.environ)\n"
+        "from judgeval.integrations.harbor import JudgmentPlugin, _upload\n"
+        "JudgmentPlugin('p')\n"
+        "print(dict(os.environ) == before, _upload.JUDGMENT_API_KEY)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JUDGMENT_")}
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env={**env, "KEPT": "shell"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == "True from-file\n"
+
+
+def test_harbor_finds_the_plugin_by_name():
+    [plugin] = entry_points(group="harbor.plugins", name="judgment")
+    assert plugin.load() is JudgmentPlugin
+
+
+def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
+    job = tmp_path / "job-1"
+    write_trial(job / "done")
+    write_trial(job / "running", {**RESULT, "finished_at": None})
+    (job / "result.json").write_text("{}")
+    (job / "config.json").write_text("{}")
+    command = ["harbor", "import", str(job), "--project", "coding agents"]
+
+    dry = CliRunner().invoke(app, [*command, "--dry-run"])
+    assert (dry.exit_code, judgment.projects) == (0, [])
+
+    judgment.replies = [200, 200]
+    result = CliRunner().invoke(app, command)
+    assert (result.exit_code, judgment.projects) == (0, ["coding agents"])
+    assert judgment.attempts() == ["trial-1"] * 6
+    assert judgment.labels()[-1]["harbor.experiment"] == "job-1"
+
+    judgment.replies = [403]
+    assert CliRunner().invoke(app, command).exit_code == 1
