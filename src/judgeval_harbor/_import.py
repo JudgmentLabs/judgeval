@@ -16,12 +16,14 @@ def import_trials(
     folder: Path, labels: dict[str, Any], send: Optional[Send]
 ) -> tuple[int, int]:
     """Send every finished trial under ``folder``, or only list them when
-    ``send`` is None. Returns how many were found, and how many of those failed.
+    ``send`` is None. Returns how many were found, and how many
+    trials failed or folders could not be read.
 
     Raises ``UploadError`` when nothing can be sent, such as with a wrong key.
     """
     found = failed = 0
-    for trial in _trial_folders(folder):
+    unreadable: list[Path] = []
+    for trial in _trial_folders(folder, unreadable):
         found += 1
         try:
             result_path = trial / "result.json"
@@ -38,10 +40,10 @@ def import_trials(
             if send and isinstance(error, UploadError):
                 # Fails too, and ends the import, unless only this trial is refused.
                 send([])
-    return found, failed
+    return found, failed + len(unreadable)
 
 
-def _trial_folders(folder: Path) -> Iterator[Path]:
+def _trial_folders(folder: Path, unreadable: list[Path]) -> Iterator[Path]:
     """The trials in ``folder``. Never looks inside one, where the agent could
     have saved files that pass for another trial."""
     if _is_trial(folder):
@@ -51,10 +53,11 @@ def _trial_folders(folder: Path) -> Iterator[Path]:
         children = sorted(folder.iterdir())
     except OSError as error:
         print(f"cannot be read, skipped: {folder}: {error.strerror}")
+        unreadable.append(folder)
         return
     for child in children:
         if child.is_dir() and not child.is_symlink():
-            yield from _trial_folders(child)
+            yield from _trial_folders(child, unreadable)
 
 
 def _is_trial(folder: Path) -> bool:

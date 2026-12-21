@@ -747,7 +747,7 @@ def harbor_import(
         typer.echo(f"Error: stopped, as nothing can be sent: {error}", err=True)
         raise typer.Exit(1)
     if failed:
-        typer.echo(f"Error: {failed} trials were not sent", err=True)
+        typer.echo(f"Error: {failed} trials or folders were not sent", err=True)
         raise typer.Exit(1)
     if not found:
         typer.echo(f"Error: no Harbor trials in {folder}", err=True)

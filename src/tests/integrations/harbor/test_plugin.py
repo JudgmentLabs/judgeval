@@ -260,7 +260,6 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
     (job / "running" / "result.json").unlink()
     (job / "result.json").write_text("{}")
     (job / "config.json").write_text('{"job_name": "job-1"}')
-    (job / "a-locked").mkdir(mode=0)
     # An agent can save files that look like another trial.
     for trial in ("done", "running"):
         write_trial(job / trial / "artifacts" / "forged", {**RESULT, "id": "forged"})
@@ -268,13 +267,26 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
 
     dry = CliRunner().invoke(app, [*command, "--dry-run"])
     assert (dry.exit_code, judgment.projects) == (0, [])
-    assert "cannot be read, skipped" in dry.output
 
     judgment.replies = [200, 200]
     result = CliRunner().invoke(app, command)
     assert (result.exit_code, judgment.projects) == (0, ["coding agents"])
     assert judgment.attempts() == ["trial-1"] * 6
     assert judgment.labels()[-1]["harbor.experiment"] == "job-1"
+
+
+def test_import_sends_the_rest_but_fails_when_a_folder_cannot_be_read(
+    judgment, tmp_path
+):
+    (tmp_path / "a-locked").mkdir(mode=0)
+    write_trial(tmp_path / "b")
+    judgment.replies = [200, 200]
+    result = CliRunner().invoke(
+        app, ["harbor", "import", str(tmp_path), "--project", "p"]
+    )
+    assert judgment.attempts() == ["trial-1"] * 6
+    assert result.exit_code == 1
+    assert "cannot be read, skipped" in result.output
 
 
 def test_import_stops_when_nothing_can_be_sent_but_not_for_one_refused_trial(
