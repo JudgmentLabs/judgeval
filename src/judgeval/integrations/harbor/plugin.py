@@ -7,7 +7,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Optional
 
-from judgeval.env import DOTENV_NAMES
+from judgeval.env import DOTENV_ADDED
 from judgeval.integrations.harbor._trials import run_labels, trial_traces
 from judgeval.integrations.harbor._upload import Uploader, UploadError
 
@@ -17,8 +17,9 @@ logger = logging.getLogger("harbor.judgment")
 # Importing judgeval loaded the nearest .env. Harbor's agents read this
 # environment, so leaving those in could change the run being traced. A custom
 # agent that imported judgeval before this loses what that import added too.
-for _name in DOTENV_NAMES:
-    os.environ.pop(_name, None)
+for _name, _value in DOTENV_ADDED.items():
+    if os.environ.get(_name) == _value:
+        del os.environ[_name]
 
 
 class JudgmentPlugin:
@@ -41,8 +42,11 @@ class JudgmentPlugin:
         user: Optional[str] = None,
     ):
         self.project_name = str(project_name)
-        self.benchmark, self.experiment = benchmark, experiment
-        self.customer, self.user = customer, user
+        # Harbor parses each value as JSON, so a customer named 0 arrives as a number.
+        self.benchmark, self.experiment, self.customer, self.user = (
+            None if label in (None, "") else str(label)
+            for label in (benchmark, experiment, customer, user)
+        )
         self.sent, self.outage = 0, False
         self.unsent: list[Path] = []
 

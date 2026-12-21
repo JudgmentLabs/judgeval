@@ -37,7 +37,7 @@ class Judgment:
                 status, reply = test.replies.pop(0), {}
                 if self.path == "/v1/projects/resolve/":
                     test.projects.append(json.loads(body)["project_name"])
-                    reply = {"project_id": "p1"}
+                    reply = {"project_id": "p1"} if status == 200 else {}
                 elif status == 200:
                     assert self.headers["X-Project-Id"] == "p1"
                     [resource] = json.loads(gzip.decompress(body))["resourceSpans"]
@@ -159,11 +159,13 @@ def test_an_error_harbor_never_retries_is_sent_without_waiting_for_the_job(
     assert judgment.attempts() == ["attempt-0"] * 6
 
 
-@pytest.mark.parametrize("url", [None, "api.judgmentlabs.ai"])
+@pytest.mark.parametrize(
+    "status, url", [(401, None), (307, None), (200, "api.judgmentlabs.ai")]
+)
 def test_a_refused_key_or_bad_url_stops_the_job_before_any_trial(
-    judgment, run_job, monkeypatch, url
+    judgment, run_job, monkeypatch, status, url
 ):
-    judgment.replies = [401]
+    judgment.replies = [status]
     monkeypatch.setattr(_upload, "JUDGMENT_API_URL", url or judgment.url)
     with pytest.raises(SystemExit, match="no trial was started"):
         run_job(JudgmentPlugin("p"))
@@ -184,11 +186,17 @@ def test_a_trial_that_cannot_be_read_does_not_break_the_run(judgment, run_job, c
     assert "1 trials were not sent: trial." in capsys.readouterr().out
 
 
+def test_a_redirected_upload_is_reported_as_not_sent(judgment, run_job, capsys):
+    judgment.replies = [200, 200, 307, 307]
+    run_job(JudgmentPlugin("p"))
+    assert "1 trials were not sent: trial." in capsys.readouterr().out
+
+
 def test_trials_missed_in_an_outage_can_be_sent_with_the_printed_command(
     judgment, run_job, monkeypatch, capsys
 ):
     monkeypatch.setattr(_upload, "JUDGMENT_API_URL", "http://127.0.0.1:1")
-    run_job(JudgmentPlugin("coding agents", customer="acme"))
+    run_job(JudgmentPlugin("coding agents", customer=0))
     command = shlex.split(capsys.readouterr().out.splitlines()[-1])
 
     monkeypatch.setattr(_upload, "JUDGMENT_API_URL", judgment.url)
@@ -198,7 +206,7 @@ def test_trials_missed_in_an_outage_can_be_sent_with_the_printed_command(
     labels = judgment.labels()[-1]
     assert (labels["harbor.experiment"], labels["judgment.customer_id"]) == (
         "job-1",
-        "acme",
+        "0",
     )
 
 
@@ -214,7 +222,7 @@ def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
     `judgeval harbor import` has no agent, and may need a proxy set in .env.
     """
     (tmp_path / ".env").write_text(
-        "JUDGMENT_API_KEY=from-file\nCLAUDE_CODE_MAX_OUTPUT_TOKENS=1\nKEPT=file\n"
+        "JUDGMENT_API_KEY=from-file\nCLAUDE_CODE_MAX_OUTPUT_TOKENS=1\nKEPT=file\nCHANGED=file\n"
     )
     script = tmp_path / "run.py"
     script.write_text(
@@ -222,6 +230,7 @@ def test_the_plugin_leaves_harbors_environment_as_it_was(tmp_path):
         "before = dict(os.environ)\n"
         "from judgeval.integrations.harbor import _import, _upload\n"
         "print(os.environ['CLAUDE_CODE_MAX_OUTPUT_TOKENS'])\n"
+        "before['CHANGED'] = os.environ['CHANGED'] = 'by the user'\n"
         "import judgeval.integrations.harbor.plugin\n"
         "print(dict(os.environ) == before, _upload.JUDGMENT_API_KEY)\n"
     )
@@ -248,6 +257,10 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
     write_trial(job / "running", {**RESULT, "finished_at": None})
     (job / "result.json").write_text("{}")
     (job / "config.json").write_text("{}")
+    artifacts = job / "done" / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "result.json").write_text('["trial_name"]')
+    (artifacts / "config.json").write_text("{}")
     command = ["harbor", "import", str(job), "--project", "coding agents"]
 
     dry = CliRunner().invoke(app, [*command, "--dry-run"])
@@ -259,5 +272,20 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
     assert judgment.attempts() == ["trial-1"] * 6
     assert judgment.labels()[-1]["harbor.experiment"] == "job-1"
 
-    judgment.replies = [403]
+
+def test_import_stops_when_nothing_can_be_sent_but_not_for_one_refused_trial(
+    judgment, tmp_path
+):
+    for name in ("a", "b", "c"):
+        write_trial(tmp_path / name, {**RESULT, "id": name})
+    command = ["harbor", "import", str(tmp_path), "--project", "p"]
+
+    judgment.replies = [403, 403]
+    result = CliRunner().invoke(app, command)
+    assert (result.exit_code, len(judgment.projects)) == (1, 2)
+    assert "stopped" in result.output
+
+    # The first trial breaks the server, and the empty upload after it works.
+    judgment.replies = [200, 500, 200, 200, 200]
     assert CliRunner().invoke(app, command).exit_code == 1
+    assert judgment.attempts() == ["b"] * 6 + ["c"] * 6

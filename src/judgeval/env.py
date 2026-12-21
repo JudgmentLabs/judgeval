@@ -9,7 +9,7 @@ _names_before = set(os.environ)
 # from this file instead would miss it whenever judgeval is installed globally.
 load_dotenv(find_dotenv(usecwd=True))
 # What that .env added, for code that must leave its host process unchanged.
-DOTENV_NAMES = set(os.environ) - _names_before
+DOTENV_ADDED = {k: v for k, v in os.environ.items() if k not in _names_before}
 
 
 @overload

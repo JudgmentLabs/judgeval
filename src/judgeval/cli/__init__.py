@@ -741,7 +741,11 @@ def harbor_import(
         send = None if dry_run else Uploader(project_name).send
     except UploadError as error:
         raise typer.BadParameter(str(error))
-    found, failed = import_trials(folder, labels, send)
+    try:
+        found, failed = import_trials(folder, labels, send)
+    except UploadError as error:
+        typer.echo(f"Error: stopped, as nothing can be sent: {error}", err=True)
+        raise typer.Exit(1)
     if failed:
         typer.echo(f"Error: {failed} trials were not sent", err=True)
         raise typer.Exit(1)

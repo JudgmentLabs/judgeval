@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from judgeval.integrations.harbor._trials import trial_traces
+from judgeval.integrations.harbor._upload import UploadError
 
 Send = Callable[[list[dict[str, Any]]], None]
 
@@ -15,7 +16,10 @@ def import_trials(
     folder: Path, labels: dict[str, Any], send: Optional[Send]
 ) -> tuple[int, int]:
     """Send every finished trial under ``folder``, or only list them when
-    ``send`` is None. Returns how many were found, and how many of those failed."""
+    ``send`` is None. Returns how many were found, and how many of those failed.
+
+    Raises ``UploadError`` when nothing can be sent, such as with a wrong key.
+    """
     found = failed = 0
     for path in sorted(folder.rglob("result.json")):
         # An agent can save a result.json of its own among its artifacts.
@@ -23,7 +27,7 @@ def import_trials(
             continue
         try:
             result = json.loads(path.read_text())
-            if "trial_name" not in result:
+            if not isinstance(result, dict) or "trial_name" not in result:
                 continue  # The job's own result, not a trial's.
             found += 1
             if result.get("finished_at"):
@@ -33,6 +37,10 @@ def import_trials(
         except Exception as error:
             failed += 1
             print(f"failed: {path.parent}: {error}")
+            if send and isinstance(error, UploadError):
+                send(
+                    []
+                )  # Fails too, and ends the import, unless only this trial is refused.
     return found, failed
 
 

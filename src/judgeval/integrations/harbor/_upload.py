@@ -120,12 +120,9 @@ class Uploader:
     def send(self, spans: list[dict[str, Any]]) -> None:
         """Sends one trace, whose root is first. Raises ``UploadError``."""
         # Not `resolve_project_id`, which hides why a lookup failed.
-        project_id = self._project_id = (
-            self._project_id
-            or _with_retries(
-                lambda: self._client.post_projects_resolve(
-                    {"project_name": self._project_name}
-                )
+        project_id = self._project_id = self._project_id or _with_retries(
+            lambda: self._client.post_projects_resolve(
+                {"project_name": self._project_name}
             )["project_id"]
         )
         for batch in _batches(spans):
@@ -148,5 +145,7 @@ class Uploader:
             },
             timeout=TIMEOUT_SECONDS,
         )
-        if not response.is_success:
+        if response.status_code >= 400:
             _handle_response(response)
+        # A redirect is not followed, so its spans were not stored either.
+        response.raise_for_status()
