@@ -40,16 +40,20 @@ Issues = "https://github.com/JudgmentLabs/judgeval/issues"
 [project.scripts]
 judgeval = "judgeval.cli:app"
 
+[project.entry-points."harbor.plugins"]
+judgment = "judgeval_harbor.plugin:JudgmentPlugin"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/judgeval"]
+packages = ["src/judgeval", "src/judgeval_harbor"]
 include = [
     "/src/judgeval",
     "/src/judgeval/**/*.py",
     "/src/judgeval/py.typed",
+    "/src/judgeval_harbor/**/*.py",
 ]
 
 [project.optional-dependencies]
@@ -99,6 +103,7 @@ include = [
     "/README.md",
     "/pyproject.toml",
     "/src/judgeval/**",
+    "/src/judgeval_harbor/**",
 ]
 
 [tool.mypy]

@@ -90,6 +90,19 @@ keys_app = typer.Typer(
 
 app.add_typer(keys_app, name="keys", help="Write API keys to an env file")
 
+harbor_app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    rich_markup_mode=None,
+)
+
+app.add_typer(harbor_app, name="harbor", help="Send Harbor runs to Judgment as traces")
+
+
+@harbor_app.callback()
+def harbor_callback():
+    """Keeps `import` a subcommand: Typer drops the name of an only command."""
+
 
 # By the claim code's prefix: the route that redeems it, and the variable its
 # key belongs in. An ingest key goes to the tracer, a personal key to the SDK.
@@ -688,6 +701,57 @@ def load_otel_env(
 
     result = subprocess.run(ctx.args, env=env)
     sys.exit(result.returncode)
+
+
+@harbor_app.command("import")
+def harbor_import(
+    folder: Path = typer.Argument(
+        help="A Harbor job folder, or any folder of trials",
+        exists=True,
+        file_okay=False,
+    ),
+    project_name: str = typer.Option(
+        ..., "--project", help="The project to send to, created if it is new"
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, help="For example terminal-bench@2.0. Defaults to the dataset's name"
+    ),
+    experiment: Optional[str] = typer.Option(
+        None, help="Defaults to the folder's name"
+    ),
+    customer: Optional[str] = typer.Option(
+        None, help="The customer the benchmark was run for"
+    ),
+    user: Optional[str] = typer.Option(None, help="Who ran it"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be sent, and send nothing"
+    ),
+):
+    """Send a folder of finished Harbor trials to Judgment as traces.
+
+    Unfinished trials are skipped. Sending a folder again replaces the same
+    traces. To send trials as they finish, run Harbor with `--plugin judgment`.
+    """
+    from judgeval_harbor._import import import_trials
+    from judgeval_harbor._trials import run_labels
+    from judgeval_harbor._upload import Uploader, UploadError
+
+    labels = run_labels(benchmark, experiment or folder.resolve().name, customer, user)
+    try:
+        send = None if dry_run else Uploader(project_name).send
+    except UploadError as error:
+        raise typer.BadParameter(str(error))
+    try:
+        found, failed = import_trials(folder, labels, send)
+    except UploadError as error:
+        typer.echo(f"Error: stopped, as nothing can be sent: {error}", err=True)
+        raise typer.Exit(1)
+    if failed:
+        typer.echo(f"Error: {failed} trials or folders were not sent", err=True)
+        raise typer.Exit(1)
+    if not found:
+        typer.echo(f"Error: no Harbor trials in {folder}", err=True)
+        raise typer.Exit(1)
 
 
 @scorer_app.command()
