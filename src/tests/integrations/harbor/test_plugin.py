@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -29,6 +30,8 @@ class Judgment:
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
+                assert self.headers["Authorization"] == "Bearer key"
+                assert self.headers["X-Organization-Id"] == "org"
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 status, reply = test.replies.pop(0), {}
                 if self.path == "/v1/projects/resolve/":
@@ -79,7 +82,7 @@ def judgment(monkeypatch):
 def run_job(tmp_path):
     """Runs one trial, given the errors that each of its attempts recorded."""
 
-    async def run(plugin, attempts, max_retries):
+    async def run(plugin, attempts, max_retries, trial):
         callbacks: list = []
         config = SimpleNamespace(
             job_name="job-1",
@@ -91,7 +94,7 @@ def run_job(tmp_path):
             SimpleNamespace(config=config, on_trial_ended=callbacks.append)
         )
         for number, errors in enumerate(attempts):
-            result = {**RESULT, "id": f"attempt-{number}", "source": "terminal-bench"}
+            result = {**trial, "id": f"attempt-{number}", "source": "terminal-bench"}
             write_trial(tmp_path / "trial", result)
             recorded = [SimpleNamespace(exception_type=name) for name in errors]
             await callbacks[0](
@@ -102,8 +105,8 @@ def run_job(tmp_path):
             )
         await plugin.on_job_end(None)
 
-    return lambda plugin, attempts=((),), max_retries=0: asyncio.run(
-        run(plugin, attempts, max_retries)
+    return lambda plugin, attempts=((),), max_retries=0, trial=RESULT: asyncio.run(
+        run(plugin, attempts, max_retries, trial)
     )
 
 
@@ -155,10 +158,47 @@ def test_an_error_harbor_never_retries_is_sent_without_waiting_for_the_job(
     assert judgment.attempts() == ["attempt-0"] * 6
 
 
-def test_a_refused_key_stops_the_job_before_any_trial(judgment, run_job):
+@pytest.mark.parametrize("url", [None, "api.judgmentlabs.ai"])
+def test_a_refused_key_or_bad_url_stops_the_job_before_any_trial(
+    judgment, run_job, monkeypatch, url
+):
     judgment.replies = [401]
+    monkeypatch.setattr(_upload, "JUDGMENT_API_URL", url or judgment.url)
     with pytest.raises(SystemExit, match="no trial was started"):
         run_job(JudgmentPlugin("p"))
+
+
+def test_the_root_arrives_last_when_a_trace_is_split(judgment, run_job, monkeypatch):
+    monkeypatch.setattr(_upload, "BATCH_BYTES", 1)
+    judgment.replies = [200] * 8
+    run_job(JudgmentPlugin("p"))
+    assert ["parentSpanId" in span for span in judgment.received] == [True] * 5 + [
+        False
+    ]
+
+
+def test_a_trial_that_cannot_be_read_does_not_break_the_run(judgment, run_job, capsys):
+    judgment.replies = [200, 200]
+    run_job(JudgmentPlugin("p"), trial={})
+    assert "1 trials were not sent: trial." in capsys.readouterr().out
+
+
+def test_trials_missed_in_an_outage_can_be_sent_with_the_printed_command(
+    judgment, run_job, monkeypatch, capsys
+):
+    monkeypatch.setattr(_upload, "JUDGMENT_API_URL", "http://127.0.0.1:1")
+    run_job(JudgmentPlugin("coding agents", customer="acme"))
+    command = shlex.split(capsys.readouterr().out.splitlines()[-1])
+
+    monkeypatch.setattr(_upload, "JUDGMENT_API_URL", judgment.url)
+    judgment.replies = [200, 200]
+    assert CliRunner().invoke(app, command[1:]).exit_code == 0
+    assert judgment.projects == ["coding agents"]
+    labels = judgment.labels()[-1]
+    assert (labels["harbor.experiment"], labels["judgment.customer_id"]) == (
+        "job-1",
+        "acme",
+    )
 
 
 def test_an_outage_at_the_start_is_not_retried_until_the_job_ends(judgment, run_job):

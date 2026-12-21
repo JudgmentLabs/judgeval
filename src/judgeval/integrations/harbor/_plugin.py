@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 from pathlib import Path
 from typing import Any, Optional
 
@@ -12,6 +13,12 @@ from judgeval.integrations.harbor._upload import Uploader, UploadError
 
 # A child of Harbor's logger, so warnings appear in the job's log.
 logger = logging.getLogger("harbor.judgment")
+
+# Importing judgeval loaded the nearest .env. Harbor's agents read this
+# environment, so leaving those in could change the run being traced. A custom
+# agent that imported judgeval before this loses what that import added too.
+for _name in DOTENV_NAMES:
+    os.environ.pop(_name, None)
 
 
 class JudgmentPlugin:
@@ -33,10 +40,6 @@ class JudgmentPlugin:
         customer: Optional[str] = None,
         user: Optional[str] = None,
     ):
-        # Importing judgeval loaded the nearest .env. Harbor's agents read this
-        # environment, so leaving those in could change the run being traced.
-        for name in DOTENV_NAMES:
-            os.environ.pop(name, None)
         self.project_name = str(project_name)
         self.benchmark, self.experiment = benchmark, experiment
         self.customer, self.user = customer, user
@@ -56,11 +59,9 @@ class JudgmentPlugin:
             self.outage = True
             logger.warning("Judgment cannot be reached yet: %s", error)
         self.retry = job.config.retry
+        self.experiment = self.experiment or job.config.job_name
         self.labels = run_labels(
-            self.benchmark,
-            self.experiment or job.config.job_name,
-            self.customer,
-            self.user,
+            self.benchmark, self.experiment, self.customer, self.user
         )
         job.on_trial_ended(self.on_trial_ended)
 
@@ -106,7 +107,21 @@ class JudgmentPlugin:
         print(f"Judgment: sent {self.sent} trials")
         if self.unsent:
             print(
-                f"Judgment: {len(self.unsent)} trials were not sent. Their files are "
-                "kept, so `judgeval harbor import` can send them later: "
-                f"{', '.join(map(str, self.unsent))}"
+                f"Judgment: {len(self.unsent)} trials were not sent: "
+                f"{', '.join(folder.name for folder in self.unsent)}. "
+                f"To send the whole job again:\n{self.import_command()}"
             )
+
+    def import_command(self) -> str:
+        """Sends this job's trials with the labels they would have had."""
+        options = {
+            "--project": self.project_name,
+            "--benchmark": self.benchmark,
+            "--experiment": self.experiment,
+            "--customer": self.customer,
+            "--user": self.user,
+        }
+        return shlex.join(
+            ["judgeval", "harbor", "import", str(self.unsent[0].parent)]
+            + [f"{name}={value}" for name, value in options.items() if value]
+        )

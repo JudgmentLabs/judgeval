@@ -12,6 +12,7 @@ import httpx
 from judgeval.env import JUDGMENT_API_KEY, JUDGMENT_API_URL, JUDGMENT_ORG_ID
 from judgeval.exceptions import JudgmentAPIError
 from judgeval.internal.api import JudgmentSyncClient
+from judgeval.internal.api.api_client import _handle_response, _headers
 from judgeval.utils.url import url_for
 
 BATCH_BYTES = 8_000_000
@@ -25,6 +26,9 @@ RESOURCE = {
         {"key": "deployment.environment.name", "value": {"stringValue": "harbor"}},
     ]
 }
+
+# Other request errors, such as a malformed URL, are mistakes in the settings.
+OUTAGES = (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError)
 
 T = TypeVar("T")
 
@@ -88,13 +92,14 @@ def _with_retries(call: Callable[[], T]) -> T:
         except JudgmentAPIError as error:
             limited = error.status_code == 429
             if limited and attempt < ATTEMPTS:
-                time.sleep(min(error.retry_after_seconds or 1, MAX_WAIT_SECONDS))
+                wait = max(error.retry_after_seconds or 1, 0)
+                time.sleep(min(wait, MAX_WAIT_SECONDS))
                 continue
             raise UploadError(
                 str(error), outage=limited or error.status_code >= 500
             ) from error
-        except httpx.TransportError as error:
-            raise UploadError(repr(error), outage=True) from error
+        except Exception as error:
+            raise UploadError(repr(error), isinstance(error, OUTAGES)) from error
     raise AssertionError("unreachable")
 
 
@@ -132,25 +137,16 @@ class Uploader:
             _with_retries(lambda: self._post(compressed, project_id))
 
     def _post(self, compressed: bytes, project_id: str) -> None:
-        response = self._client.client.post(
-            url_for("/otel/v1/traces", self._client.base_url),
+        client = self._client
+        response = client.client.post(
+            url_for("/otel/v1/traces", client.base_url),
             content=compressed,
             headers={
-                "Content-Type": "application/json",
+                **_headers(client.api_key, client.organization_id),
                 "Content-Encoding": "gzip",
-                "Authorization": f"Bearer {self._client.api_key}",
-                "X-Organization-Id": self._client.organization_id,
                 "X-Project-Id": project_id,
             },
             timeout=TIMEOUT_SECONDS,
         )
         if not response.is_success:
-            retry_after = response.headers.get("Retry-After", "")
-            raise JudgmentAPIError(
-                response.status_code,
-                response.text[:500],
-                response,
-                retry_after_seconds=int(retry_after)
-                if retry_after.isdecimal()
-                else None,
-            )
+            _handle_response(response)
