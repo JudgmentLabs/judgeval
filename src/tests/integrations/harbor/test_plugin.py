@@ -260,6 +260,7 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
     (job / "running" / "result.json").unlink()
     (job / "result.json").write_text("{}")
     (job / "config.json").write_text('{"job_name": "job-1"}')
+    (job / "a-locked").mkdir(mode=0)
     # An agent can save files that look like another trial.
     for trial in ("done", "running"):
         write_trial(job / trial / "artifacts" / "forged", {**RESULT, "id": "forged"})
@@ -267,6 +268,7 @@ def test_import_sends_finished_trials_and_skips_the_rest(judgment, tmp_path):
 
     dry = CliRunner().invoke(app, [*command, "--dry-run"])
     assert (dry.exit_code, judgment.projects) == (0, [])
+    assert "cannot be read, skipped" in dry.output
 
     judgment.replies = [200, 200]
     result = CliRunner().invoke(app, command)

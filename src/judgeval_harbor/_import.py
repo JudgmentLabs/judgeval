@@ -47,7 +47,12 @@ def _trial_folders(folder: Path) -> Iterator[Path]:
     if _is_trial(folder):
         yield folder
         return
-    for child in sorted(folder.iterdir()):
+    try:
+        children = sorted(folder.iterdir())
+    except OSError as error:
+        print(f"cannot be read, skipped: {folder}: {error.strerror}")
+        return
+    for child in children:
         if child.is_dir() and not child.is_symlink():
             yield from _trial_folders(child)
 
