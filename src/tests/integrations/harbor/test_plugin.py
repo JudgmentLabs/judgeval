@@ -38,6 +38,7 @@ class Judgment:
                     test.projects.append(json.loads(body)["project_name"])
                     reply = {"project_id": "p1"} if status == 200 else {}
                 elif status == 200:
+                    assert self.path == "/otel/v1/traces"
                     assert self.headers["X-Project-Id"] == "p1"
                     [resource] = json.loads(gzip.decompress(body))["resourceSpans"]
                     test.received += resource["scopeSpans"][0]["spans"]
@@ -183,6 +184,16 @@ def test_a_trial_that_cannot_be_read_does_not_break_the_run(judgment, run_job, c
     judgment.replies = [200, 200]
     run_job(JudgmentPlugin("p"), trial={})
     assert "1 trials were not sent: trial." in capsys.readouterr().out
+
+
+def test_a_path_in_the_api_url_is_ignored_as_in_judgeval(
+    judgment, run_job, monkeypatch
+):
+    monkeypatch.setenv("JUDGMENT_API_URL", f"{judgment.url}/api")
+    judgment.replies = [200, 200, 200]
+    run_job(JudgmentPlugin("p"))
+    assert judgment.projects == ["p"]
+    assert judgment.attempts() == ["attempt-0"] * 6
 
 
 def test_a_redirected_upload_is_reported_as_not_sent(judgment, run_job, capsys):

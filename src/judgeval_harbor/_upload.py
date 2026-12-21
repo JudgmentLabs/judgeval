@@ -127,9 +127,11 @@ class Uploader:
         self, path: str, body: bytes, headers: Optional[dict[str, str]] = None
     ) -> httpx.Response:
         """Waits and tries again while Judgment is limiting the rate."""
+        # From the root of the host, as in judgeval, even if the base has a path.
+        url = self._client.base_url.join(path)
         for attempt in range(1, ATTEMPTS + 1):
             try:
-                response = self._client.post(path, content=body, headers=headers)
+                response = self._client.post(url, content=body, headers=headers)
             except Exception as error:
                 raise UploadError(repr(error), isinstance(error, OUTAGES)) from error
             # A redirect is not followed, so it did not store anything either.
