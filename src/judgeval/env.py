@@ -1,15 +1,12 @@
 from __future__ import annotations
-import os
-from typing import overload
-
 from dotenv import find_dotenv, load_dotenv
 
-_names_before = set(os.environ)
 # The .env of the folder judgeval runs in, or the nearest one above it. Searching
 # from this file instead would miss it whenever judgeval is installed globally.
 load_dotenv(find_dotenv(usecwd=True))
-# What that .env added, for code that must leave its host process unchanged.
-DOTENV_ADDED = {k: v for k, v in os.environ.items() if k not in _names_before}
+
+import os
+from typing import overload
 
 
 @overload

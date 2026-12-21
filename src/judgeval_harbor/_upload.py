@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import time
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Optional
 
 import httpx
 
-from judgeval.env import JUDGMENT_API_KEY, JUDGMENT_API_URL, JUDGMENT_ORG_ID
-from judgeval.exceptions import JudgmentAPIError
-from judgeval.internal.api import JudgmentSyncClient
-from judgeval.internal.api.api_client import _handle_response, _headers
-from judgeval.utils.url import url_for
-
+DEFAULT_API_URL = "https://api.judgmentlabs.ai"
 BATCH_BYTES = 8_000_000
 ATTEMPTS = 5
 MAX_WAIT_SECONDS = 10
@@ -29,8 +25,6 @@ RESOURCE = {
 
 # Other request errors, such as a malformed URL, are mistakes in the settings.
 OUTAGES = (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError)
-
-T = TypeVar("T")
 
 
 class UploadError(Exception):
@@ -84,68 +78,69 @@ def _batches(spans: list[dict[str, Any]]) -> list[list[str]]:
     return batches
 
 
-def _with_retries(call: Callable[[], T]) -> T:
-    """Waits and tries again while Judgment is limiting the rate."""
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            return call()
-        except JudgmentAPIError as error:
-            limited = error.status_code == 429
-            if limited and attempt < ATTEMPTS:
-                wait = max(error.retry_after_seconds or 1, 0)
-                time.sleep(min(wait, MAX_WAIT_SECONDS))
-                continue
-            raise UploadError(
-                str(error), outage=limited or error.status_code >= 500
-            ) from error
-        except Exception as error:
-            raise UploadError(repr(error), isinstance(error, OUTAGES)) from error
-    raise AssertionError("unreachable")
-
-
 class Uploader:
-    """Sends spans to one project, with the credentials judgeval always uses."""
+    """Sends spans to one project, with the credentials in the environment."""
 
     def __init__(self, project_name: str):
-        if not JUDGMENT_API_KEY or not JUDGMENT_ORG_ID or not JUDGMENT_API_URL:
+        api_key = os.environ.get("JUDGMENT_API_KEY")
+        organization_id = os.environ.get("JUDGMENT_ORG_ID")
+        if not api_key or not organization_id:
             raise UploadError(
                 "JUDGMENT_API_KEY and JUDGMENT_ORG_ID must be set", outage=False
             )
-        self._client = JudgmentSyncClient(
-            JUDGMENT_API_URL, JUDGMENT_API_KEY, JUDGMENT_ORG_ID
+        self._client = httpx.Client(
+            base_url=os.environ.get("JUDGMENT_API_URL") or DEFAULT_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "X-Organization-Id": organization_id,
+                "Content-Type": "application/json",
+            },
+            timeout=TIMEOUT_SECONDS,
         )
         self._project_name = project_name
         self._project_id: Optional[str] = None
 
     def send(self, spans: list[dict[str, Any]]) -> None:
         """Sends one trace, whose root is first. Raises ``UploadError``."""
-        # Not `resolve_project_id`, which hides why a lookup failed.
-        project_id = self._project_id = self._project_id or _with_retries(
-            lambda: self._client.post_projects_resolve(
-                {"project_name": self._project_name}
-            )["project_id"]
-        )
+        if self._project_id is None:
+            self._project_id = self._resolve_project()
+        headers = {"Content-Encoding": "gzip", "X-Project-Id": self._project_id}
         for batch in _batches(spans):
             body = (
                 f'{{"resourceSpans":[{{"resource":{json.dumps(RESOURCE)},'
                 f'"scopeSpans":[{{"spans":[{",".join(batch)}]}}]}}]}}'
             )
-            compressed = gzip.compress(body.encode())
-            _with_retries(lambda: self._post(compressed, project_id))
+            self._post("/otel/v1/traces", gzip.compress(body.encode()), headers)
 
-    def _post(self, compressed: bytes, project_id: str) -> None:
-        client = self._client
-        response = client.client.post(
-            url_for("/otel/v1/traces", client.base_url),
-            content=compressed,
-            headers={
-                **_headers(client.api_key, client.organization_id),
-                "Content-Encoding": "gzip",
-                "X-Project-Id": project_id,
-            },
-            timeout=TIMEOUT_SECONDS,
+    def _resolve_project(self) -> str:
+        """The project's id. Judgment creates the project if it is new."""
+        body = json.dumps({"project_name": self._project_name}).encode()
+        response = self._post("/v1/projects/resolve/", body)
+        try:
+            return str(response.json()["project_id"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise UploadError(
+                f"unexpected reply: {response.text[:500]}", outage=False
+            ) from error
+
+    def _post(
+        self, path: str, body: bytes, headers: Optional[dict[str, str]] = None
+    ) -> httpx.Response:
+        """Waits and tries again while Judgment is limiting the rate."""
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                response = self._client.post(path, content=body, headers=headers)
+            except Exception as error:
+                raise UploadError(repr(error), isinstance(error, OUTAGES)) from error
+            # A redirect is not followed, so it did not store anything either.
+            if response.is_success:
+                return response
+            limited = response.status_code == 429
+            if not limited or attempt == ATTEMPTS:
+                break
+            wait = response.headers.get("Retry-After", "")
+            time.sleep(min(int(wait) if wait.isdecimal() else 1, MAX_WAIT_SECONDS))
+        raise UploadError(
+            f"{response.status_code} {response.text[:500]}",
+            outage=limited or response.status_code >= 500,
         )
-        if response.status_code >= 400:
-            _handle_response(response)
-        # A redirect is not followed, so its spans were not stored either.
-        response.raise_for_status()

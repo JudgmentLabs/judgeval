@@ -2,24 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shlex
 from pathlib import Path
 from typing import Any, Optional
 
-from judgeval.env import DOTENV_ADDED
-from judgeval.integrations.harbor._trials import run_labels, trial_traces
-from judgeval.integrations.harbor._upload import Uploader, UploadError
+from judgeval_harbor._trials import run_labels, trial_traces
+from judgeval_harbor._upload import Uploader, UploadError
 
 # A child of Harbor's logger, so warnings appear in the job's log.
 logger = logging.getLogger("harbor.judgment")
-
-# Importing judgeval loaded the nearest .env. Harbor's agents read this
-# environment, so leaving those in could change the run being traced. A custom
-# agent that imported judgeval before this loses what that import added too.
-for _name, _value in DOTENV_ADDED.items():
-    if os.environ.get(_name) == _value:
-        del os.environ[_name]
 
 
 class JudgmentPlugin:

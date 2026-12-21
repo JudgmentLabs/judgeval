@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from judgeval.integrations.harbor._trials import trial_traces
-from judgeval.integrations.harbor._upload import UploadError
+from judgeval_harbor._trials import trial_traces
+from judgeval_harbor._upload import UploadError
 
 Send = Callable[[list[dict[str, Any]]], None]
 

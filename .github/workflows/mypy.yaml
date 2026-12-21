@@ -22,4 +22,4 @@ jobs:
 
       - name: Run mypy
         if: always()
-        run: uv run mypy ./src/judgeval/
+        run: uv run mypy ./src/judgeval/ ./src/judgeval_harbor/

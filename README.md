@@ -158,7 +158,7 @@ Supports OpenAI, Anthropic, Google GenAI, Together AI, LangGraph, Claude Agent S
 
 ### Harbor
 
-Send every trial of a [Harbor](https://www.harborframework.com) run (0.27 or later) to Judgment as a trace, with its task, agent, model, score and error. The plugin runs in the Harbor process, not in the sandbox, so tasks and agents need no changes. With `JUDGMENT_API_KEY` and `JUDGMENT_ORG_ID` set:
+Send every trial of a [Harbor](https://www.harborframework.com) run (0.27 or later) to Judgment as a trace, with its task, agent, model, score and error. The plugin runs in the Harbor process, not in the sandbox, so tasks and agents need no changes. Set `JUDGMENT_API_KEY` and `JUDGMENT_ORG_ID` in your shell, or add `--env-file .env` to the run:
 
 ```bash
 uv tool install harbor --with judgeval

@@ -732,9 +732,9 @@ def harbor_import(
     Unfinished trials are skipped. Sending a folder again replaces the same
     traces. To send trials as they finish, run Harbor with `--plugin judgment`.
     """
-    from judgeval.integrations.harbor._import import import_trials
-    from judgeval.integrations.harbor._trials import run_labels
-    from judgeval.integrations.harbor._upload import Uploader, UploadError
+    from judgeval_harbor._import import import_trials
+    from judgeval_harbor._trials import run_labels
+    from judgeval_harbor._upload import Uploader, UploadError
 
     labels = run_labels(benchmark, experiment or folder.resolve().name, customer, user)
     try:

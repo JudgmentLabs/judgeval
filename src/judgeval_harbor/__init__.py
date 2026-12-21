@@ -4,6 +4,8 @@
 
 Harbor finds ``plugin.JudgmentPlugin`` through the ``harbor.plugins`` entry
 point. It runs in the Harbor process, never in the sandbox, so the task and the
-agent are unchanged. It is not imported here, because importing it changes the
-environment. For finished runs, use ``judgeval harbor import``.
+agent are unchanged. For finished runs, use ``judgeval harbor import``.
+
+Nothing here may import ``judgeval``, which loads the nearest .env into the
+process. Harbor's agents read that environment, so it could change the run.
 """

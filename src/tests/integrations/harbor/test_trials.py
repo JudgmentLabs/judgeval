@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from judgeval.integrations.harbor import _trials as trials
-from judgeval.integrations.harbor._upload import otlp
+from judgeval_harbor import _trials as trials
+from judgeval_harbor._upload import otlp
 
 RESULT = {
     "id": "trial-1",
