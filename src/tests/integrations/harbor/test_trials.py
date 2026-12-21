@@ -197,7 +197,10 @@ def test_a_trial_without_a_trajectory_still_becomes_a_trace(spans_of):
     }
     failed_step = {
         **RESULT,
-        "step_results": [{"exception_info": None}, {"exception_info": failure}],
+        "step_results": [
+            {"step_name": "one", "exception_info": None},
+            {"step_name": "two", "exception_info": failure},
+        ],
     }
     roots = [
         otlp(span)
@@ -380,13 +383,17 @@ def test_a_resumed_run_sends_only_its_new_calls_with_the_earlier_ones_as_input(
             "timestamp": "2026-12-21T00:01:05Z",
         },
     ]
-    write_trial(tmp_path, trajectory=None)
-    # Named so that they sort in the wrong order.
-    for name, trajectory in (("b-first", first), ("a-second", resumed)):
+    # Named so that they sort in the wrong order. The last one failed before its agent
+    # ran, so Harbor saved the log it already had.
+    runs = {"c-first": first, "b-second": resumed, "a-failed": resumed}
+    result = {**RESULT, "step_results": [{"step_name": name} for name in runs]}
+    write_trial(tmp_path, result, trajectory=None)
+    for name, trajectory in runs.items():
         write_trial(tmp_path / "steps" / name, trajectory=trajectory)
-    second_spans, first_spans = trials.trial_traces(tmp_path, RUN)
+    first_spans, second_spans, failed_spans = trials.trial_traces(tmp_path, RUN)
 
     assert len(first_spans) == 6
+    assert [s["name"] for s in failed_spans] == ["codex"]
     assert [s["name"] for s in second_spans] == ["codex", "gpt"]
     root, call = second_spans
     assert root["begin"] == trials.nanos("2026-12-21T00:01:00Z")
@@ -403,7 +410,10 @@ def test_a_resumed_run_sends_only_its_new_calls_with_the_earlier_ones_as_input(
 
 def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(spans_of):
     trajectory = copy.deepcopy(TRAJECTORY)
-    trajectory["steps"][2:2] = [
+    trajectory["steps"].insert(
+        0, {"step_id": 7, "source": "system", "message": "Be careful"}
+    )
+    trajectory["steps"][3:3] = [
         {
             "step_id": 8,
             "source": "system",
@@ -413,13 +423,10 @@ def test_calls_after_a_compaction_do_not_show_the_context_it_replaced(spans_of):
         {"step_id": 9, "source": "user", "message": "Summary"},
     ]
     last = spans_of(RESULT, trajectory)[-1]["attributes"]
-    expected = [
-        {
-            "type": "message",
-            "role": "user",
-            "content": [{"type": "text", "text": "Summary"}],
-        }
-    ]
+    system_prompt, summary = (
+        {"type": "message", "role": role, "content": [{"type": "text", "text": text}]}
+        for role, text in (("system", "Be careful"), ("user", "Summary"))
+    )
     observation = json.loads(last["judgment.conversation.observation"])
-    assert observation["input"] == expected
-    assert json.loads(last["judgment.input"]) == expected
+    assert observation["input"] == [system_prompt, summary]
+    assert json.loads(last["judgment.input"]) == [summary]

@@ -10,6 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -221,13 +222,12 @@ def every_step(trajectory: Json) -> Iterator[Json]:
 
 
 def mark_repeated_steps(trajectories: list[Json]) -> None:
-    """Mark the steps that a resumed run logged again. Some agents, such as Pi, mark their own."""
+    """Mark the steps that a resumed run logged again, given the trajectories in the order they ran.
 
-    def ended(trajectory: Json) -> str:
-        return max((s.get("timestamp") or "" for s in trajectory["steps"]), default="")
-
+    Some agents, such as Pi, mark their own.
+    """
     seen: set[tuple[str, str, str]] = set()
-    for trajectory in sorted(trajectories, key=ended):
+    for trajectory in trajectories:
         keys = set()
         for step in every_step(trajectory):
             if not step.get("timestamp"):
@@ -277,13 +277,21 @@ def conversation_steps(
     history: list[Json] = []
     fresh: list[Json] = []
     size = 0
+    # The system prompt is logged once, but still sent after a compaction.
+    system_prompt = [
+        item
+        for step in takewhile(
+            lambda s: s["source"] == "system" and replaced_context(s) is None, steps
+        )
+        for item in step_items(step)[0]
+    ]
     for step in steps:
         said, returned = step_items(step)
         yield step, said, fresh, history if size <= WINDOW_LIMIT else None
         replacement = replaced_context(step)
         if replacement is not None:
-            history = fresh = replacement
-            size = len(json.dumps(replacement))
+            history, fresh = system_prompt + replacement, replacement
+            size = len(json.dumps(history))
             continue
         history = history + said + returned
         fresh = returned if is_model_call(step) else fresh + said + returned
@@ -566,8 +574,15 @@ def trial_traces(folder: Path, run: Json) -> list[list[Json]]:
     labels, failure = trial_labels(result, run), first_failure(result)
     traces: list[list[Json]] = []
     trajectories: dict[str, Json] = {}
+    run_order = [step["step_name"] for step in result.get("step_results") or []]
+
+    def position(path: Path) -> tuple[int, Path]:
+        step_name = path.parent.parent.name
+        known = step_name in run_order
+        return run_order.index(step_name) if known else len(run_order), path
+
     # Oddish's pull also puts a copy at the top of each trial, and a judge can leave one in verifier/.
-    for path in sorted(folder.rglob("agent/trajectory.json")):
+    for path in sorted(folder.rglob("agent/trajectory.json"), key=position):
         if not readable(path, folder):
             continue
         trajectory = json.loads(path.read_text())
