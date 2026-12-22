@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -25,6 +25,7 @@ class FakeJudgment:
         self.pending: Dict[str, Dict[str, Any]] = {}
         self.objects: Dict[str, Dict[str, Any]] = {}
         self.snapshots: Dict[str, Dict[str, Any]] = {}
+        self.drafts: Dict[str, Tuple[str, List[Dict[str, Any]]]] = {}
         self.datasets: Dict[str, Dict[str, Any]] = {
             name: {"schema": {}, "examples": []} for name in existing
         }
@@ -98,6 +99,32 @@ class FakeJudgment:
     ):
         self.datasets[dataset_identifier]["examples"].extend(payload["examples"])
         return {"version_added": 1}
+
+    def post_projects_datasets_by_dataset_identifier_draft(
+        self, project_id, dataset_identifier, payload
+    ):
+        if (
+            self.drafts.get(dataset_identifier, (payload["draft_id"],))[0]
+            != (payload["draft_id"])
+        ):
+            raise JudgmentAPIError(409, "Dataset already has a draft", None)
+        self.drafts.setdefault(dataset_identifier, (payload["draft_id"], []))
+        return payload
+
+    def post_projects_datasets_by_dataset_identifier_draft_examples(
+        self, project_id, dataset_identifier, draft_id, payload
+    ):
+        assert self.drafts[dataset_identifier][0] == draft_id
+        self.drafts[dataset_identifier][1].extend(payload["examples"])
+        return {"example_ids": []}
+
+    def post_projects_datasets_by_dataset_identifier_draft_publish(
+        self, project_id, dataset_identifier, draft_id
+    ):
+        assert self.drafts[dataset_identifier][0] == draft_id
+        _, examples = self.drafts.pop(dataset_identifier)
+        self.datasets[dataset_identifier]["examples"].extend(examples)
+        return {"version": 1}
 
     def post_projects_conversation_snapshots(self, project_id, payload):
         self.snapshots[payload["conversation_id"]] = payload

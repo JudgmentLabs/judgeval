@@ -5,6 +5,7 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from judgeval.data.example import Example
@@ -111,25 +112,99 @@ class TestAddExamples:
         with pytest.raises(TypeError):
             ds.add_examples(Example.create(x=1))
 
-    def test_add_examples_calls_client(self):
+    def test_add_examples_in_one_batch_inserts_directly(self):
         client = MagicMock()
         client.post_projects_datasets_by_dataset_identifier_examples.return_value = {
             "example_ids": [],
             "version_added": 2,
         }
-        ds = Dataset(
-            name="test-ds",
-            project_id="proj-1",
-            project_name="proj",
-            examples=[],
-            client=client,
-        )
-        examples = [Example.create(x=i) for i in range(3)]
-        ds.add_examples(examples, batch_size=2)
+        ds = _make_dataset()
+        ds.client = client
+        ds.add_examples([Example.create(x=i) for i in range(2)], batch_size=2)
         assert (
-            client.post_projects_datasets_by_dataset_identifier_examples.call_count == 2
+            client.post_projects_datasets_by_dataset_identifier_examples.call_count,
+            client.post_projects_datasets_by_dataset_identifier_draft_examples.call_count,
+            ds.current_version,
+        ) == (1, 0, 2)
+
+    def test_add_examples_in_several_batches_publishes_one_version(self):
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft_publish.return_value = {
+            "version": 3
+        }
+        ds = _make_dataset()
+        ds.client = client
+        ds.add_examples((Example.create(x=i) for i in range(5)), batch_size=2)
+        client.post_projects_datasets_by_dataset_identifier_draft.assert_called_once()
+        draft_parts = [
+            [e["data"]["x"] for e in call.kwargs["payload"]["examples"]]
+            for call in client.post_projects_datasets_by_dataset_identifier_draft_examples.call_args_list
+        ]
+        assert (
+            draft_parts,
+            client.post_projects_datasets_by_dataset_identifier_examples.call_count,
+            client.post_projects_datasets_by_dataset_identifier_draft_publish.call_count,
+            ds.current_version,
+        ) == ([[0, 1], [2, 3], [4]], 0, 1, 3)
+
+    def test_failed_batch_discards_the_draft_and_publishes_nothing(self):
+        from judgeval.exceptions import JudgmentAPIError, JudgmentValidationError
+
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft_examples.side_effect = [
+            {},
+            JudgmentAPIError(422, "examples failed schema validation", None),
+        ]
+        # A cleanup that cannot reach the server must not hide the real error.
+        client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id.side_effect = httpx.ConnectError(
+            "connection refused"
         )
-        assert ds.current_version == 2
+        ds = _make_dataset()
+        ds.client = client
+        with pytest.raises(JudgmentValidationError):
+            ds.add_examples([Example.create(x=i) for i in range(4)], batch_size=2)
+        assert (
+            client.post_projects_datasets_by_dataset_identifier_draft_publish.call_count,
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id.call_count,
+        ) == (0, 1)
+
+    def test_an_existing_draft_stops_the_upload_which_discards_only_its_own(self):
+        from judgeval.exceptions import JudgmentAPIError
+
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft.side_effect = (
+            JudgmentAPIError(409, "Dataset already has an unpublished draft", None)
+        )
+        ds = _make_dataset()
+        ds.client = client
+        with pytest.raises(Exception, match="unpublished draft"):
+            ds.add_examples([Example.create(x=i) for i in range(4)], batch_size=2)
+        created = client.post_projects_datasets_by_dataset_identifier_draft
+        discarded = (
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id
+        )
+        assert (
+            client.post_projects_datasets_by_dataset_identifier_draft_examples.call_count,
+            [call.kwargs["draft_id"] for call in discarded.call_args_list],
+        ) == (0, [created.call_args.kwargs["payload"]["draft_id"]])
+
+    def test_each_batch_keeps_the_values_it_had_when_generated(self):
+        client = MagicMock()
+        client.post_projects_datasets_by_dataset_identifier_draft_publish.return_value = {}
+
+        def reusing_one_list():
+            messages: list = []
+            for word in ["hello", "goodbye"]:
+                messages[:] = [word]
+                yield Example.create(messages=messages)
+
+        ds = _make_dataset()
+        ds.client = client
+        ds.add_examples(reusing_one_list(), batch_size=1)
+        assert [
+            call.kwargs["payload"]["examples"][0]["data"]["messages"]
+            for call in client.post_projects_datasets_by_dataset_identifier_draft_examples.call_args_list
+        ] == [["hello"], ["goodbye"]]
 
     def test_add_examples_prefers_dataset_id_identifier(self):
         client = MagicMock()

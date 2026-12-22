@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import datetime
+import uuid
 import os
 import yaml
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, Iterable, Iterator
-from itertools import islice
+from itertools import chain, islice
 from rich.progress import (
     Progress,
     SpinnerColumn,
@@ -19,7 +20,7 @@ from judgeval.data.example import Example
 from judgeval.exceptions import JudgmentAPIError, map_judgment_api_error
 from judgeval.internal.api import JudgmentSyncClient
 from judgeval.logger import judgeval_logger
-from judgeval.utils.serialize import dump_json, load_json_strict
+from judgeval.utils.serialize import dump_json, json_encoder, load_json_strict
 
 
 def _batch_examples(
@@ -35,6 +36,16 @@ def _batch_examples(
         if not batch:
             break
         yield batch
+
+
+def _dataset_entries(batch: List[Example]) -> List[Dict[str, Any]]:
+    """Serialize a batch to JSON-ready entries detached from the examples."""
+    if not isinstance(batch[0], Example):
+        raise TypeError("Examples must be a list of Example objects")
+    entries: List[Dict[str, Any]] = json_encoder(
+        [example_to_dataset_entry(e) for e in batch]
+    )
+    return entries
 
 
 def example_to_dataset_entry(example: Example) -> Dict[str, Any]:
@@ -279,12 +290,13 @@ class Dataset:
         self.add_examples(examples, batch_size=batch_size)
 
     def add_examples(self, examples: Iterable[Example], batch_size: int = 100) -> None:
-        """Append `Example` objects to this dataset.
+        """Append `Example` objects to this dataset as one new version.
 
         Examples are validated server-side against the dataset schema and
-        uploaded in batches with a progress bar. Each successful batch
-        advances the dataset version. Accepts any iterable, including
-        generators.
+        uploaded in batches with a progress bar. When they take more than one
+        batch, the batches go to the dataset's draft, which is published once
+        every batch is in, so the whole upload becomes one version and a
+        failed upload adds none. Accepts any iterable, including generators.
 
         Args:
             examples: A list (or iterable) of `Example` objects.
@@ -303,7 +315,20 @@ class Dataset:
                 "Use add_examples([example]) instead."
             )
 
-        batches = _batch_examples(examples, batch_size)
+        client = self.client
+        # Each batch is serialized as it is pulled, before the next is read,
+        # so a generator that reuses mutable values cannot change it.
+        batches = (
+            _dataset_entries(batch) for batch in _batch_examples(examples, batch_size)
+        )
+        first = next(batches, None)
+        if first is None:
+            return
+        second = next(batches, None)
+        draft = second is not None
+        all_batches = chain([first], [second] if second is not None else [], batches)
+        version: Optional[float] = None
+        draft_id = str(uuid.uuid4())
         total_uploaded = 0
 
         with Progress(
@@ -319,42 +344,107 @@ class Dataset:
                 info="",
             )
 
-            batch_num = 0
-            for batch in batches:
-                if len(batch) > 0 and not isinstance(batch[0], Example):
-                    raise TypeError("Examples must be a list of Example objects")
-
-                batch_num += 1
-                batch_size_actual = len(batch)
-                total_uploaded += batch_size_actual
-
-                progress.update(
-                    task,
-                    advance=1,
-                    info=f"Batch {batch_num} ({batch_size_actual} examples, {total_uploaded} total)",
-                )
-
-                try:
-                    response = self.client.post_projects_datasets_by_dataset_identifier_examples(
+            try:
+                if draft:
+                    # Publish and discard name this upload's draft, so they
+                    # never touch another; a retried create finds the same
+                    # draft. Creating inside the try means a create whose
+                    # response was lost is still discarded.
+                    client.post_projects_datasets_by_dataset_identifier_draft(
                         project_id=self.project_id,
                         dataset_identifier=self._identifier,
-                        payload={
-                            "examples": [example_to_dataset_entry(e) for e in batch]
-                        },
+                        payload={"draft_id": draft_id},
                     )
-                except JudgmentAPIError as e:
+                for batch_num, entries in enumerate(all_batches, start=1):
+                    total_uploaded += len(entries)
+                    progress.update(
+                        task,
+                        advance=1,
+                        info=f"Batch {batch_num} ({len(entries)} examples, {total_uploaded} total)",
+                    )
+
+                    if draft:
+                        client.post_projects_datasets_by_dataset_identifier_draft_examples(
+                            project_id=self.project_id,
+                            dataset_identifier=self._identifier,
+                            draft_id=draft_id,
+                            payload={"examples": entries},
+                        )
+                    else:
+                        inserted = client.post_projects_datasets_by_dataset_identifier_examples(
+                            project_id=self.project_id,
+                            dataset_identifier=self._identifier,
+                            payload={"examples": entries},
+                        )
+                        version = inserted.get("version_added")
+                if draft:
+                    published = client.post_projects_datasets_by_dataset_identifier_draft_publish(
+                        project_id=self.project_id,
+                        dataset_identifier=self._identifier,
+                        draft_id=draft_id,
+                    )
+                    version = published.get("version")
+            except BaseException as e:
+                if draft:
+                    self._discard_draft(client, draft_id)
+                if isinstance(e, JudgmentAPIError):
+                    hint = (
+                        " If no other upload is running, Dataset.discard_draft()"
+                        " removes the draft an interrupted upload left."
+                        if e.status_code == 409
+                        else ""
+                    )
                     raise map_judgment_api_error(
                         e,
-                        f"Failed to add examples to dataset '{self.name}': {e.detail}",
+                        f"Failed to add examples to dataset '{self.name}': {e.detail}.{hint}",
                     ) from e
+                raise
 
-                version_added = response.get("version_added")
-                if version_added is not None:
-                    self.current_version = int(version_added)
+            if version is not None:
+                self.current_version = int(version)
 
         judgeval_logger.info(
             f"Successfully added {total_uploaded} examples to dataset {self.name}"
         )
+
+    def _discard_draft(self, client: JudgmentSyncClient, draft_id: str) -> None:
+        """Drop the examples a failed upload left in its draft. Best effort, so
+        the upload's own error is the one raised."""
+        try:
+            client.delete_projects_datasets_by_dataset_identifier_draft_by_draft_id(
+                project_id=self.project_id,
+                dataset_identifier=self._identifier,
+                draft_id=draft_id,
+            )
+        except Exception as e:
+            detail = e.detail if isinstance(e, JudgmentAPIError) else e
+            judgeval_logger.warning(
+                f"Could not discard the draft of dataset '{self.name}': {detail}"
+            )
+
+    def discard_draft(self) -> bool:
+        """Discard the dataset's unpublished draft, whoever started it.
+
+        An upload that was killed before it could clean up leaves its draft
+        open, and later multi-batch uploads to the dataset fail with 409 until
+        it is gone. Only call this when no other upload is running: one that
+        is fails.
+
+        Returns:
+            Whether the dataset had a draft.
+        """
+        if not self.client:
+            return False
+        try:
+            response = self.client.delete_projects_datasets_by_dataset_identifier_draft(
+                project_id=self.project_id,
+                dataset_identifier=self._identifier,
+            )
+        except JudgmentAPIError as e:
+            raise map_judgment_api_error(
+                e, f"Failed to discard the draft of dataset '{self.name}': {e.detail}"
+            ) from e
+        return bool(response.get("discarded"))
 
     def versions(self) -> List[DatasetVersion]:
         """List all versions of this dataset, newest first.
