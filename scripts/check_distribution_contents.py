@@ -30,7 +30,7 @@ WHEEL_METADATA = {
 
 def tracked_package_files() -> set[str]:
     result = subprocess.run(
-        ["git", "ls-files", "-z", "--", "src/judgeval"],
+        ["git", "ls-files", "-z", "--", "src/judgeval", "src/judgeval_harbor"],
         check=True,
         capture_output=True,
         text=True,

@@ -35,7 +35,7 @@ To get started, dive into the [docs](https://docs.judgmentlabs.ai/documentation)
 
 **Online monitoring** -- Automatically score live production traffic server-side with no latency impact. When a judge applies a label, that label surfaces as a structured signal — configure Slack alerts so regressions and recurrences never go unnoticed.
 
-**Broad integrations** -- Auto-instrumentation for OpenAI, Anthropic, Google GenAI, and Together AI. Framework support for LangGraph, and Claude Agent SDK.
+**Broad integrations** -- Auto-instrumentation for OpenAI, Anthropic, Google GenAI, and Together AI. Framework support for LangGraph, Claude Agent SDK, and Harbor.
 
 ## Quickstart
 
@@ -154,7 +154,19 @@ Validation and execution errors use the SDK's existing exception mapping.
 
 ## Integrations
 
-Supports OpenAI, Anthropic, Google GenAI, Together AI, LangGraph, and Claude Agent SDK. See the full [integrations docs](https://docs.judgmentlabs.ai/documentation/integrations/introduction).
+Supports OpenAI, Anthropic, Google GenAI, Together AI, LangGraph, Claude Agent SDK, and Harbor. See the full [integrations docs](https://docs.judgmentlabs.ai/documentation/integrations/introduction).
+
+### Harbor
+
+Send every trial of a [Harbor](https://www.harborframework.com) run (0.27 or later) to Judgment as a trace, with its task, agent, model, score and error. The plugin runs in the Harbor process, not in the sandbox, so tasks and agents need no changes. Set `JUDGMENT_API_KEY` and `JUDGMENT_ORG_ID` in the shell you run Harbor from:
+
+```bash
+uv tool install harbor --with judgeval
+harbor run -d terminal-bench@2.0 -a codex -m openai/MODEL \
+  --plugin judgment --plugin-kwarg project_name=PROJECT
+```
+
+For a run that already finished, use `judgeval harbor import JOB_DIR --project PROJECT`. To run a Judgment test suite in Harbor's containers instead, use `judgeval test run --harbor`.
 
 ## CLI
 
