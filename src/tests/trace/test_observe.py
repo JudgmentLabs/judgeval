@@ -408,6 +408,18 @@ class TestFormatInputs:
         span = next(s for s in collecting_exporter.spans if s.name == "fn")
         assert "kwargs" in span.attributes[AttributeKeys.JUDGMENT_INPUT]
 
+    def test_positional_only_and_keyword_only_args(self, tracer, collecting_exporter):
+        import json
+
+        @BaseTracer.observe
+        def fn(a, /, b, *, c):
+            return a + b + c
+
+        fn(1, 2, c=3)
+        span = next(s for s in collecting_exporter.spans if s.name == "fn")
+        recorded = json.loads(span.attributes[AttributeKeys.JUDGMENT_INPUT])
+        assert recorded == {"a": 1, "b": 2, "c": 3}
+
     def test_format_inputs_exception_returns_empty(self, tracer, collecting_exporter):
         from unittest.mock import patch
         import judgeval.trace.base_tracer as bt
@@ -450,6 +462,33 @@ class TestFormatInputsDirect:
 
         result = _format_inputs(fn, (), {"a": 1, "b": 2})
         assert result == {"a": 1, "b": 2}
+
+    def test_positional_only(self):
+        from judgeval.trace.base_tracer import _format_inputs
+
+        def fn(a, /, b):
+            pass
+
+        result = _format_inputs(fn, (1, 2), {})
+        assert result == {"a": 1, "b": 2}
+
+    def test_keyword_only(self):
+        from judgeval.trace.base_tracer import _format_inputs
+
+        def fn(a, *, b, c=3):
+            pass
+
+        result = _format_inputs(fn, (1,), {"b": 2})
+        assert result == {"a": 1, "b": 2}
+
+    def test_keyword_only_after_var_positional(self):
+        from judgeval.trace.base_tracer import _format_inputs
+
+        def fn(*args, flag):
+            pass
+
+        result = _format_inputs(fn, (1, 2), {"flag": True})
+        assert result == {"args": (1, 2), "flag": True}
 
     def test_exception_returns_empty(self):
         from unittest.mock import patch
