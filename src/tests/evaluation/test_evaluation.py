@@ -95,6 +95,56 @@ class TestHostedSubmitAndPoll:
         assert scorer.value == "Yes"
         assert scorer.success is True
 
+    def test_hosted_poll_pages_and_pairs_results_by_example_id(self):
+        client = MagicMock()
+        eval_ = Evaluation(
+            client=client, project_id="proj-1", project_name="test-project"
+        )
+        first = Example.create(input="first")
+        second = Example.create(input="second")
+
+        def row(example: Example, value: bool):
+            return {
+                "example_id": example.example_id,
+                "scorers": [
+                    {
+                        "judge_name": "faithfulness",
+                        "score_type": "binary",
+                        "bool_value": value,
+                        "success": True,
+                    }
+                ],
+            }
+
+        client.get_projects_experiments_by_run_id.side_effect = [
+            {
+                "results": [row(second, True)],
+                "has_more": True,
+                "next_cursor": "c2",
+                "ui_results_url": "https://app/experiments/run-1",
+            },
+            {
+                "results": [row(first, False)],
+                "has_more": False,
+                "next_cursor": None,
+                "ui_results_url": "https://app/experiments/run-1",
+            },
+        ]
+        results = eval_.run(
+            examples=[first, second],
+            scorers=["faithfulness"],
+            eval_run_name="run-1",
+        )
+        assert [r.data_object.example_id for r in results] == [
+            first.example_id,
+            second.example_id,
+        ]
+        assert [r.scorers_data[0].value for r in results] == ["No", "Yes"]
+        assert (
+            client.get_projects_experiments_by_run_id.call_args_list[1].kwargs["cursor"]
+            == "c2"
+        )
+
 
 class TestEvaluationFactory:
     def test_create_returns_evaluation(self):
