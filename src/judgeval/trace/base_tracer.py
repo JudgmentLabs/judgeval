@@ -1406,11 +1406,18 @@ def _format_inputs(
         inputs: Dict[str, Any] = {}
         arg_i = 0
         for param in params:
-            if param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+                if arg_i < len(args):
+                    inputs[param.name] = args[arg_i]
+                    arg_i += 1
+            elif param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
                 if arg_i < len(args):
                     inputs[param.name] = args[arg_i]
                     arg_i += 1
                 elif param.name in kwargs:
+                    inputs[param.name] = kwargs[param.name]
+            elif param.kind == inspect.Parameter.KEYWORD_ONLY:
+                if param.name in kwargs:
                     inputs[param.name] = kwargs[param.name]
             elif param.kind == inspect.Parameter.VAR_POSITIONAL:
                 inputs[param.name] = args[arg_i:]
