@@ -12,7 +12,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence
 
 from judgeval.api import JudgmentApiClient
 from judgeval.internal.api.models import CreateJudgeRequestJudge1, UpdateJudgeRequest
@@ -36,6 +36,10 @@ _TYPE_CHECK_STUBS = (
     "example: dict[str, Any]\n"
     "def jev(state: dict[str, Any], instructions: str, "
     "criteria: Mapping[Any, str | None] | None = None) -> Any: ...\n"
+    "from typing import Literal, Sequence\n"
+    'def llm(prompt: str, model: str, effort: Literal["low", "medium", "high"] '
+    '= "medium", schema: Mapping[str, Any] | None = None) -> Any: ...\n'
+    "def llm_many(calls: Sequence[Mapping[str, Any]]) -> list[Any]: ...\n"
 )
 # `jev()` only returns its arguments, wrapped in this key; Judgment's eval
 # worker sends them to JEV. It runs after the judge's source, so the judge's
@@ -45,6 +49,25 @@ _JEV_DEFINITION = f"""
 def jev(state, instructions, criteria=None):
     return {{"{_JEV_MARKER}": {{"state": state, "instructions": instructions, "criteria": criteria}}}}
 """
+# Fed before the judge's source, so its line numbers are unchanged. Judgment's
+# eval worker makes the calls; locally the answers come from the test.
+_LLM_HOST_FUNCTION = "__judgment_llm__"
+_LLM_DEFINITIONS = f"""
+def llm_many(calls):
+    if not calls:
+        return []
+    return [
+        RuntimeError(answer["error"]) if "error" in answer else answer["value"]
+        for answer in {_LLM_HOST_FUNCTION}(calls)
+    ]
+
+def llm(prompt, model, effort="medium", schema=None):
+    [answer] = llm_many([{{"prompt": prompt, "model": model, "effort": effort, "schema": schema}}])
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
+"""
+_LLM_MAX_CALLS = 20
 _JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
 _RESULT_KEYS = {"value", "reason", "citations", "metrics"}
@@ -111,15 +134,47 @@ def source_problems(source: str) -> Optional[str]:
     return None
 
 
-def run_judge(source: str, example: Dict[str, Any]) -> Any:
-    """Runs `judge(example)` in Monty and returns what it returned."""
+def _sample_answers(answers: List[Any]) -> Callable[[Any], List[Dict[str, Any]]]:
+    """Stands in for Judgment's model calls: answers each with the next sample."""
+    made = 0
+
+    def answer(calls: Any) -> List[Dict[str, Any]]:
+        nonlocal made
+        if not isinstance(calls, (list, tuple)):
+            raise ValueError("llm_many() needs a list of calls")
+        first, made = made, made + len(calls)
+        if made > _LLM_MAX_CALLS:
+            raise ValueError(f"Judge made more than {_LLM_MAX_CALLS} model calls")
+        if made > len(answers):
+            raise ValueError(
+                f"Judge made {made} model calls but has {len(answers)} sample "
+                "answers; models run only on Judgment, so give one answer per "
+                "call with --llm-answers"
+            )
+        return [{"value": value} for value in answers[first:made]]
+
+    return answer
+
+
+def run_judge(
+    source: str, example: Dict[str, Any], llm_answers: Sequence[Any] = ()
+) -> Any:
+    """Runs `judge(example)` in Monty and returns what it returned.
+
+    Args:
+        llm_answers: What its `llm()` calls answer, in the order it makes them.
+    """
     monty = _monty()
     with monty.Monty(max_processes=1, request_timeout=_REQUEST_TIMEOUT_SECONDS) as pool:
         try:
             with pool.checkout(script_name="judge.py", limits=_LIMITS) as session:
+                session.feed_run(_LLM_DEFINITIONS)
                 return session.feed_run(
                     f"{source}\n{_JEV_DEFINITION}\njudge(example)",
                     inputs={"example": example},
+                    external_lookup={
+                        _LLM_HOST_FUNCTION: _sample_answers(list(llm_answers))
+                    },
                     print_callback=_print_to_stderr,
                 )
         except (

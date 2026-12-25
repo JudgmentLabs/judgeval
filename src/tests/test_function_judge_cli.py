@@ -263,3 +263,28 @@ def test_init_prints_a_test_command_that_runs_from_the_current_directory(
     )
 
     assert f"--trace {tmp_path / 'tool_use_trace.json'}" in result.output
+
+
+def test_a_judge_that_calls_models_is_tested_with_sample_answers(
+    tmp_path: Path,
+) -> None:
+    judge = tmp_path / "consensus.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    calls = [{'prompt': 'Correct?', 'model': 'gpt-6-luna'}] * 2\n"
+        "    votes = llm_many(calls)\n"
+        "    votes.append(llm('Correct?', model='gpt-6-luna', effort='high'))\n"
+        "    return votes.count('yes') >= 2\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text("{}")
+    answers = tmp_path / "answers.json"
+    answers.write_text('["yes", "no", "yes"]')
+    command = ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+
+    passed = CliRunner().invoke(app, [*command, "--llm-answers", str(answers)])
+    unanswered = CliRunner().invoke(app, command)
+
+    assert (passed.exit_code, json.loads(passed.output)) == (0, {"value": True})
+    assert unanswered.exit_code == 1
+    assert "one answer per call with --llm-answers" in unanswered.output

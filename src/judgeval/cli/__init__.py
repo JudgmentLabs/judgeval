@@ -998,6 +998,16 @@ def test(
     categories: list[str] = typer.Option(
         [], "--category", "-c", help="A label the judge may return; repeat for each"
     ),
+    llm_answers_path: Path = typer.Option(
+        None,
+        "--llm-answers",
+        exists=True,
+        dir_okay=False,
+        help=(
+            "Sample answers for the judge's llm() calls: a JSON list, in the "
+            "order the judge makes them. Models run only on Judgment"
+        ),
+    ),
 ):
     """Run a function judge in Monty, as Judgment does, and check its result."""
     from judgeval.judges.function_judge import (
@@ -1033,7 +1043,14 @@ def test(
                 f"Judgment would reject this judge at upload:\n{problems}", err=True
             )
             raise typer.Exit(1)
-        result = check_result(run_judge(source, example), output, categories)
+        llm_answers = (
+            json.loads(llm_answers_path.read_text()) if llm_answers_path else []
+        )
+        if not isinstance(llm_answers, list):
+            raise ValueError(f"{llm_answers_path} must hold a JSON list")
+        result = check_result(
+            run_judge(source, example, llm_answers), output, categories
+        )
     except (JudgeFailed, RuntimeError, ValueError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
