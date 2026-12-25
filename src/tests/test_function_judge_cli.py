@@ -288,3 +288,41 @@ def test_a_judge_that_calls_models_is_tested_with_sample_answers(
     assert (passed.exit_code, json.loads(passed.output)) == (0, {"value": True})
     assert unanswered.exit_code == 1
     assert "one answer per call with --llm-answers" in unanswered.output
+
+
+@pytest.mark.parametrize(
+    ("calls", "problem"),
+    [
+        ("[{'prompt': 'Correct?'}]", "model must be a non-empty string"),
+        (
+            "[{'prompt': 'Correct?', 'model': 'gpt-6-luna'}] * 21",
+            "Judge made more than 20 model calls",
+        ),
+    ],
+)
+def test_a_judge_cannot_catch_an_error_in_how_it_calls_models(
+    tmp_path: Path, calls: str, problem: str
+) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    try:\n"
+        f"        return llm_many({calls})[0] == 'yes'\n"
+        "    except Exception:\n"
+        "        return False\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text("{}")
+    answers = tmp_path / "answers.json"
+    answers.write_text('["yes"]')
+
+    result = CliRunner().invoke(
+        app,
+        [
+            *["scorer", "test", str(judge), "--example", str(example)],
+            *["-o", "binary", "--llm-answers", str(answers)],
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert problem in result.output

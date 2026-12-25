@@ -68,6 +68,8 @@ def llm(prompt, model, effort="medium", schema=None):
     return answer
 """
 _LLM_MAX_CALLS = 20
+_LLM_MAX_PROMPT_BYTES = 400 * 1024
+_LLM_MAX_SCHEMA_BYTES = 32 * 1024
 _JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
 _RESULT_KEYS = {"value", "reason", "citations", "metrics"}
@@ -134,19 +136,51 @@ def source_problems(source: str) -> Optional[str]:
     return None
 
 
+def _llm_call_problem(call: Any) -> Optional[str]:
+    """What the code-judge runner would refuse in one `llm()` call, if anything."""
+    if not isinstance(call, dict):
+        return "each call must be a dict"
+    call = {"effort": "medium", "schema": None, **call}
+    unknown = sorted(set(call) - {"prompt", "model", "effort", "schema"}, key=str)
+    if unknown:
+        return f"unknown keys {unknown}; allowed: prompt, model, effort, schema"
+    for key in ("prompt", "model"):
+        if not isinstance(call.get(key), str) or not call[key]:
+            return f"{key} must be a non-empty string"
+    if call["effort"] not in ("low", "medium", "high"):
+        return "effort must be low, medium or high"
+    schema = call["schema"]
+    if schema is not None and not (isinstance(schema, dict) and _is_json(schema)):
+        return "schema must be a JSON Schema dict"
+    if len(call["prompt"].encode()) > _LLM_MAX_PROMPT_BYTES:
+        return f"prompt is over {_LLM_MAX_PROMPT_BYTES // 1024} KiB"
+    if _json_size(schema) > _LLM_MAX_SCHEMA_BYTES:
+        return f"schema is over {_LLM_MAX_SCHEMA_BYTES // 1024} KiB"
+    return None
+
+
 def _sample_answers(answers: List[Any]) -> Callable[[Any], List[Dict[str, Any]]]:
-    """Stands in for Judgment's model calls: answers each with the next sample."""
+    """Stands in for Judgment's model calls: answers each with the next sample.
+
+    It raises what fails the run on Judgment, where the judge cannot catch it.
+    """
     made = 0
 
     def answer(calls: Any) -> List[Dict[str, Any]]:
         nonlocal made
         if not isinstance(calls, (list, tuple)):
-            raise ValueError("llm_many() needs a list of calls")
+            raise JudgeFailed("llm_many() needs a list of calls")
+        for call in calls:
+            problem = _llm_call_problem(call)
+            if problem:
+                raise JudgeFailed(
+                    f"Judge called llm() with invalid arguments: {problem}"
+                )
         first, made = made, made + len(calls)
         if made > _LLM_MAX_CALLS:
-            raise ValueError(f"Judge made more than {_LLM_MAX_CALLS} model calls")
+            raise JudgeFailed(f"Judge made more than {_LLM_MAX_CALLS} model calls")
         if made > len(answers):
-            raise ValueError(
+            raise JudgeFailed(
                 f"Judge made {made} model calls but has {len(answers)} sample "
                 "answers; models run only on Judgment, so give one answer per "
                 "call with --llm-answers"
@@ -169,14 +203,25 @@ def run_judge(
         try:
             with pool.checkout(script_name="judge.py", limits=_LIMITS) as session:
                 session.feed_run(_LLM_DEFINITIONS)
-                return session.feed_run(
+                answer = _sample_answers(list(llm_answers))
+                snapshot = session.feed_start(
                     f"{source}\n{_JEV_DEFINITION}\njudge(example)",
                     inputs={"example": example},
-                    external_lookup={
-                        _LLM_HOST_FUNCTION: _sample_answers(list(llm_answers))
-                    },
                     print_callback=_print_to_stderr,
                 )
+                # Answered outside the sandbox, as the runner does, so a judge
+                # cannot catch an error in how it called the model.
+                while not isinstance(snapshot, monty.MontyComplete):
+                    if (
+                        isinstance(snapshot, monty.FunctionSnapshot)
+                        and snapshot.function_name == _LLM_HOST_FUNCTION
+                    ):
+                        snapshot = snapshot.resume(
+                            {"return_value": answer(snapshot.args[0])}
+                        )
+                    else:
+                        snapshot = snapshot.resume_auto()
+                return snapshot.output
         except (
             monty.MontyRuntimeError,
             monty.MontySyntaxError,
