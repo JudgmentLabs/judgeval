@@ -528,8 +528,11 @@ class TestEmitPartial:
 
 class TestAttachFile:
     def test_attached_files_are_named_on_the_span_and_uploaded_by_the_flush(
-        self, tracer, collecting_exporter, tmp_path
+        self, tracer, collecting_exporter, tmp_path, monkeypatch
     ):
+        copies = tmp_path / "copies"
+        copies.mkdir()
+        monkeypatch.setattr("tempfile.tempdir", str(copies))
         stored = {}
         tracer.project_id = "proj-123"
         tracer._client = MagicMock()
@@ -570,6 +573,7 @@ class TestAttachFile:
         assert stored == {
             f"https://storage.test/proj-123/{ids[0]}": (b"a,b", "text/csv")
         }
+        assert list(copies.iterdir()) == []
 
 
 class TestTag:

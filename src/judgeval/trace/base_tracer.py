@@ -6,6 +6,8 @@ import inspect
 import json
 import mimetypes
 import os
+import shutil
+import tempfile
 import time
 import warnings
 from opentelemetry import trace as trace_api
@@ -260,7 +262,8 @@ class BaseTracer(ABC):
             timeout_millis: Maximum wait time in milliseconds.
 
         Returns:
-            True if all spans were flushed within the timeout.
+            True if all spans were flushed within the timeout. File uploads
+            still running at the timeout log a warning instead.
 
         Examples:
             ```python
@@ -1348,7 +1351,7 @@ class BaseTracer(ABC):
 
         The file is listed on the trace, and judges that score the trace can
         read it. Works the same in production and in test runs. The file is
-        read right away, so you can change or delete it afterwards, and it
+        copied right away, so you can change or delete it afterwards, and it
         uploads in the background without blocking your agent. If the upload
         fails, a warning is logged and the trace lists the file as missing.
 
@@ -1385,8 +1388,16 @@ class BaseTracer(ABC):
                 f"attach_file: {file_name} is empty or larger than 25 MiB; ignoring"
             )
             return
-        with open(path, "rb") as file:
-            content = file.read()
+        # A copy on disk, because pending uploads may add up to more than fits
+        # in memory.
+        fd, copy = tempfile.mkstemp(prefix="judgeval-")
+        os.close(fd)
+        try:
+            shutil.copyfile(path, copy)
+            size = os.path.getsize(copy)
+        except BaseException:
+            os.unlink(copy)
+            raise
 
         attached = {
             "id": str(uuid4()),
@@ -1394,7 +1405,7 @@ class BaseTracer(ABC):
             "content_type": content_type
             or mimetypes.guess_type(file_name)[0]
             or "application/octet-stream",
-            "size_bytes": len(content),
+            "size_bytes": size,
         }
         files = tracer.get_span_processor().state_append(
             span.get_span_context(), AttributeKeys.JUDGMENT_TRACE_FILES, attached
@@ -1402,7 +1413,10 @@ class BaseTracer(ABC):
         span.set_attribute(AttributeKeys.JUDGMENT_TRACE_FILES, json.dumps(files))
 
         client, project_id = tracer._client, tracer.project_id
-        bg_enqueue(lambda: _upload_trace_file(client, project_id, attached, content))
+        if not bg_enqueue(
+            lambda: _upload_trace_file(client, project_id, attached, copy)
+        ):
+            os.unlink(copy)
 
     # ------------------------------------------------------------------ #
     #  Static API: Async Evaluation                                      #
@@ -1482,10 +1496,15 @@ def _upload_trace_file(
     client: JudgmentSyncClient,
     project_id: str,
     attached: Dict[str, Any],
-    content: bytes,
+    copy: str,
 ) -> None:
-    """Store an attached file's bytes under the ID its span names it by."""
+    """Store an attached file's bytes under the ID its span names it by.
+
+    Deletes the copy, whether or not it was stored.
+    """
     try:
+        with open(copy, "rb") as file:
+            content = file.read()
         upload = client.post_projects_trace_files_uploads(
             project_id,
             {key: attached[key] for key in ("id", "content_type", "size_bytes")},
@@ -1496,6 +1515,8 @@ def _upload_trace_file(
             f"attach_file: {attached['name']} was not uploaded. Check that attaching "
             f"files is enabled for your organization. {error!r}"
         )
+    finally:
+        os.unlink(copy)
 
 
 def _format_inputs(
