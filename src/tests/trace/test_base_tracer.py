@@ -526,6 +526,56 @@ class TestEmitPartial:
         BaseTracer._emit_partial()
 
 
+class TestAttachFile:
+    def test_attached_files_are_named_on_the_span_and_uploaded_by_the_flush(
+        self, tracer, collecting_exporter, tmp_path, monkeypatch
+    ):
+        copies = tmp_path / "copies"
+        copies.mkdir()
+        monkeypatch.setattr("tempfile.tempdir", str(copies))
+        stored = {}
+        tracer.project_id = "proj-123"
+        tracer._client = MagicMock()
+        tracer._client.post_projects_trace_files_uploads.side_effect = (
+            lambda project_id, payload: {
+                "upload_url": f"https://storage.test/{project_id}/{payload['id']}"
+            }
+        )
+
+        def put(url, content, content_type):
+            if content == b"refused":
+                raise RuntimeError("storage refused")
+            stored[url] = (content, content_type)
+
+        tracer._client.put_upload_url.side_effect = put
+        report = tmp_path / "report.csv"
+        report.write_bytes(b"a,b")
+        refused = tmp_path / "refused.bin"
+        refused.write_bytes(b"refused")
+        empty = tmp_path / "empty.txt"
+        empty.touch()
+
+        with BaseTracer.start_as_current_span("agent"):
+            BaseTracer.attach_file(report)
+            report.write_bytes(b"changed after attaching")
+            BaseTracer.attach_file(refused, name="Refused", content_type="text/plain")
+            BaseTracer.attach_file(empty)
+            BaseTracer.attach_file(tmp_path / "missing.txt")
+        BaseTracer.force_flush()
+
+        span = next(s for s in collecting_exporter.spans if s.name == "agent")
+        files = json.loads(span.attributes[AttributeKeys.JUDGMENT_TRACE_FILES])
+        ids = [file.pop("id") for file in files]
+        assert files == [
+            {"name": "report.csv", "content_type": "text/csv", "size_bytes": 3},
+            {"name": "Refused", "content_type": "text/plain", "size_bytes": 7},
+        ]
+        assert stored == {
+            f"https://storage.test/proj-123/{ids[0]}": (b"a,b", "text/csv")
+        }
+        assert list(copies.iterdir()) == []
+
+
 class TestTag:
     def test_tag_enqueues_with_client(self, tracer, collecting_exporter):
         from unittest.mock import MagicMock, patch

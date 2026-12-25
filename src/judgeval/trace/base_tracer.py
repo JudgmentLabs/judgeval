@@ -4,6 +4,11 @@ import contextvars
 import functools
 import inspect
 import json
+import mimetypes
+import os
+import shutil
+import tempfile
+import time
 import warnings
 from opentelemetry import trace as trace_api
 from abc import ABC, abstractmethod
@@ -48,7 +53,7 @@ from judgeval.trace.generators import (
     _ObservedSyncGenerator,
     _ObservedAsyncGenerator,
 )
-from judgeval.background_queue import enqueue as bg_enqueue
+from judgeval.background_queue import enqueue as bg_enqueue, flush as bg_flush
 from judgeval.logger import judgeval_logger
 
 if TYPE_CHECKING:
@@ -57,6 +62,8 @@ if TYPE_CHECKING:
         JudgmentSpanProcessor,
     )
     from judgeval.trace.exporters.judgment_span_exporter import JudgmentSpanExporter
+
+TRACE_FILE_MAX_BYTES = 25 * 1024 * 1024
 
 TClient = TypeVar("TClient")
 C = TypeVar("C", bound=Callable[..., Any])
@@ -247,13 +254,16 @@ class BaseTracer(ABC):
         """Send all pending spans to Judgment immediately.
 
         Call this before your process exits (e.g. in a serverless function)
-        to ensure no spans are lost. Does not shut down the tracer.
+        to ensure no spans are lost. Also waits for files attached with
+        `Tracer.attach_file` to finish uploading. Does not shut down the
+        tracer.
 
         Args:
             timeout_millis: Maximum wait time in milliseconds.
 
         Returns:
-            True if all spans were flushed within the timeout.
+            True if all spans were flushed within the timeout. File uploads
+            still running at the timeout log a warning instead.
 
         Examples:
             ```python
@@ -263,8 +273,11 @@ class BaseTracer(ABC):
                 return result
             ```
         """
+        deadline = time.monotonic() + timeout_millis / 1000
         proxy = BaseTracer._get_proxy_provider()
-        return proxy.force_flush(timeout_millis)
+        flushed = proxy.force_flush(timeout_millis)
+        bg_flush(max(0, int((deadline - time.monotonic()) * 1000)))
+        return flushed
 
     @staticmethod
     def shutdown(timeout_millis: int = 30000) -> None:
@@ -1322,6 +1335,90 @@ class BaseTracer(ABC):
         )
 
     # ------------------------------------------------------------------ #
+    #  Static: Files                                                     #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    @debug_time
+    @dont_throw
+    def attach_file(
+        path: str | os.PathLike[str],
+        *,
+        name: Optional[str] = None,
+        content_type: Optional[str] = None,
+    ) -> None:
+        """Attach a file your agent produced to the current trace.
+
+        The file is listed on the trace, and judges that score the trace can
+        read it. Works the same in production and in test runs. The file is
+        copied right away, so you can change or delete it afterwards, and it
+        uploads in the background without blocking your agent. If the upload
+        fails, a warning is logged and the trace lists the file as missing.
+
+        Call this inside a span. Attaching files must be enabled for your
+        organization.
+
+        Args:
+            path: The file to attach, at most 25 MiB.
+            name: The name to show; defaults to the file's own name.
+            content_type: The MIME type; guessed from the name by default.
+
+        Examples:
+            ```python
+            @Tracer.observe(span_type="agent")
+            def write_report(question: str) -> str:
+                path = build_report(question)
+                Tracer.attach_file(path)
+                return "Report ready"
+            ```
+        """
+        proxy = BaseTracer._get_proxy_provider()
+        tracer = proxy.get_active_tracer()
+        if not tracer or not tracer.project_id or not tracer._client:
+            return
+        span = proxy.get_current_span()
+        if span is None or not span.is_recording():
+            judgeval_logger.warning("attach_file: no active span; ignoring")
+            return
+        file_name = name or os.path.basename(os.fspath(path))
+        # Checked before reading, so a huge file is never loaded into memory.
+        size = os.path.getsize(path)
+        if not 0 < size <= TRACE_FILE_MAX_BYTES:
+            judgeval_logger.warning(
+                f"attach_file: {file_name} is empty or larger than 25 MiB; ignoring"
+            )
+            return
+        # A copy on disk, because pending uploads may add up to more than fits
+        # in memory.
+        fd, copy = tempfile.mkstemp(prefix="judgeval-")
+        os.close(fd)
+        try:
+            shutil.copyfile(path, copy)
+            size = os.path.getsize(copy)
+        except BaseException:
+            os.unlink(copy)
+            raise
+
+        attached = {
+            "id": str(uuid4()),
+            "name": file_name,
+            "content_type": content_type
+            or mimetypes.guess_type(file_name)[0]
+            or "application/octet-stream",
+            "size_bytes": size,
+        }
+        files = tracer.get_span_processor().state_append(
+            span.get_span_context(), AttributeKeys.JUDGMENT_TRACE_FILES, attached
+        )
+        span.set_attribute(AttributeKeys.JUDGMENT_TRACE_FILES, json.dumps(files))
+
+        client, project_id = tracer._client, tracer.project_id
+        if not bg_enqueue(
+            lambda: _upload_trace_file(client, project_id, attached, copy)
+        ):
+            os.unlink(copy)
+
+    # ------------------------------------------------------------------ #
     #  Static API: Async Evaluation                                      #
     # ------------------------------------------------------------------ #
 
@@ -1393,6 +1490,33 @@ class BaseTracer(ABC):
             AttributeKeys.JUDGMENT_PENDING_TRACE_EVAL,
             json.dumps(updated),
         )
+
+
+def _upload_trace_file(
+    client: JudgmentSyncClient,
+    project_id: str,
+    attached: Dict[str, Any],
+    copy: str,
+) -> None:
+    """Store an attached file's bytes under the ID its span names it by.
+
+    Deletes the copy, whether or not it was stored.
+    """
+    try:
+        with open(copy, "rb") as file:
+            content = file.read()
+        upload = client.post_projects_trace_files_uploads(
+            project_id,
+            {key: attached[key] for key in ("id", "content_type", "size_bytes")},
+        )
+        client.put_upload_url(upload["upload_url"], content, attached["content_type"])
+    except Exception as error:
+        judgeval_logger.warning(
+            f"attach_file: {attached['name']} was not uploaded. Check that attaching "
+            f"files is enabled for your organization. {error!r}"
+        )
+    finally:
+        os.unlink(copy)
 
 
 def _format_inputs(
