@@ -616,6 +616,19 @@ class JudgmentSyncClient:
             payload,
         )
 
+    # Hidden from the public spec while attaching files is rolled out.
+    def post_projects_trace_files_uploads(
+        self, project_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            url_for(
+                f"/v1/projects/{encode_path_segment(project_id)}/trace-files/uploads",
+                self.base_url,
+            ),
+            payload,
+        )
+
     def put_upload_url(
         self, upload_url: str, content: bytes, content_type: str
     ) -> None:
