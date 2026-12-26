@@ -297,12 +297,17 @@ def _failed_checks(
             continue
         checks = []
         for check in result["checks"]:
-            if not check["passed"]:
+            if check["passed"] is False:
                 judge = check.get("judge_name") or check["judge_id"]
                 got = check["error_message"] or check["judge_output"]
+                wanted = (
+                    f"{check['op']} `{check['expected']}`"
+                    if check["op"]
+                    else "a result"
+                )
                 checks.append(
                     (
-                        f"{judge}: expected {check['op']} `{check['expected']}`, got `{got}`",
+                        f"{judge}: expected {wanted}, got `{got}`",
                         check.get("reason") or "",
                     )
                 )
@@ -313,7 +318,7 @@ def report(
     name: str, results: List[CaseResult], case_names: Dict[str, str], links: List[Link]
 ) -> str:
     """One suite's result as Markdown: the pass count, then each failed check."""
-    # A case with no checks has passed None: it neither passed nor failed.
+    # A case with no pass condition has passed None: it neither passed nor failed.
     passed = sum(result["passed"] is True for result in results)
     linked = ", ".join(
         f"[{label}]({target})" if "://" in target else f"{label} `{target}`"
@@ -337,7 +342,7 @@ def summary(
     failed = sum(result["passed"] is False for result in results)
     counts = f"{passed} passed, {failed} failed"
     if unchecked := len(results) - passed - failed:
-        counts += f", {unchecked} with no checks"
+        counts += f", {unchecked} with no pass condition"
     lines = [f"{name}: {counts}, {len(results)} total"]
     for case, checks in _failed_checks(results, case_names):
         lines.append(f"  FAILED {case}")
