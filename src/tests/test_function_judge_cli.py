@@ -83,15 +83,15 @@ def test_a_conversation_judge_reads_the_conversation_it_is_given(
     ), result.output
 
 
-def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
+def test_a_judge_that_returns_decision_prints_what_judgment_would_ask(
     tmp_path: Path,
 ) -> None:
     judge = tmp_path / "refunded.py"
     judge.write_text(
         "CRITERIA = {True: 'It was'}\n\n"
         "def judge(example):\n"
-        "    return jev({'reply': example['reply']}, 'Was a refund issued?',\n"
-        "               criteria=CRITERIA)\n"
+        "    return decision({'reply': example['reply']}, 'Was a refund issued?',\n"
+        "                    criteria=CRITERIA)\n"
     )
     example = tmp_path / "example.json"
     example.write_text(json.dumps({"reply": "Refunded $20"}))
@@ -103,7 +103,7 @@ def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
     assert (result.exit_code, json.loads(result.output)) == (
         0,
         {
-            "jev_request": {
+            "decision_request": {
                 "state": {"reply": "Refunded $20"},
                 "instructions": "Was a refund issued?",
                 "criteria": {"true": "It was", "false": None},
@@ -112,14 +112,69 @@ def test_a_judge_that_returns_jev_prints_what_judgment_would_ask_jev(
     ), result.output
 
 
+def test_a_judge_that_uses_a_decision_result_cannot_run_locally(
+    tmp_path: Path,
+) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    verdict = decision({'reply': example['reply']}, 'Refunded?')\n"
+        "    return verdict == 'Yes'\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"reply": "Refunded $20"}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert result.exit_code == 1
+    assert "uses a decision() result" in result.output
+
+
+def test_a_judge_with_its_own_decision_helper_runs_it(tmp_path: Path) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def decision(spans):\n"
+        "    return any(s.get('name') == 'refund' for s in spans)\n"
+        "def judge(example):\n"
+        "    return decision(example['spans'])\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"spans": [{"name": "refund"}]}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert (result.exit_code, json.loads(result.output)) == (0, {"value": True})
+
+
+def test_a_judge_that_calls_llm_cannot_run_locally(tmp_path: Path) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    return llm('Was it good?', model='gpt-6-luna') == 'yes'\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text("{}")
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert result.exit_code == 1
+    assert "llm() is answered by Judgment" in result.output
+
+
 @pytest.mark.parametrize(
     "state", ["{'tools': {'search'}}", "{'id': 2**60}", "{'score': float('nan')}"]
 )
-def test_a_jev_state_that_is_not_json_fails_the_judge(
+def test_a_decision_state_that_is_not_json_fails_the_judge(
     tmp_path: Path, state: str
 ) -> None:
     judge = tmp_path / "judge.py"
-    judge.write_text(f"def judge(example):\n    return jev({state}, 'Ok?')\n")
+    judge.write_text(f"def judge(example):\n    return decision({state}, 'Ok?')\n")
     example = tmp_path / "example.json"
     example.write_text("{}")
 
@@ -129,7 +184,7 @@ def test_a_jev_state_that_is_not_json_fails_the_judge(
 
     assert (result.exit_code, result.output.strip()) == (
         1,
-        "jev() state may hold only dicts, lists, strings, bools, None, "
+        "decision() state may hold only dicts, lists, strings, bools, None, "
         "finite floats and ints up to 2**53",
     )
 
