@@ -31,7 +31,7 @@ _REQUEST_TIMEOUT_SECONDS = 30
 # `judge(example)` is missing or has the wrong shape. `criteria` is a Mapping:
 # dict types are invariant, so a dict[str, str] constant would not pass as
 # dict[Any, str | None]. A stub is left out when the judge binds that name
-# itself, since `decision`, `jev`, `llm` and `llm_many` are ordinary words a
+# itself, since `decision`, `llm` and `llm_many` are ordinary words a
 # judge may use for its own helper.
 _BUILTIN_STUBS = {
     "decision": "def decision(state: dict[str, Any], instructions: str, criteria: Mapping[Any, str | None] | None = None) -> Any: ...",
@@ -61,7 +61,9 @@ def _top_level_names(source: str) -> set:
             if isinstance(node.target, ast.Name):
                 names.add(node.target.id)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+            names.update(
+                alias.asname or alias.name.split(".")[0] for alias in node.names
+            )
     return names
 
 
@@ -120,8 +122,12 @@ def _builtin_definitions(source: str) -> str:
     builtin is left out, as the upload-check stub is.
     """
     defined = _top_level_names(source)
-    bodies = [body for name, body in _BUILTIN_DEFINITIONS.items() if name not in defined]
+    bodies = [
+        body for name, body in _BUILTIN_DEFINITIONS.items() if name not in defined
+    ]
     return "_DECISIONS = []\n" + "".join(bodies)
+
+
 _JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
 _RESULT_KEYS = {"value", "reason", "citations", "metrics"}
@@ -333,7 +339,9 @@ def _check_jev_request(
     if not _is_json(args["state"]):
         raise JudgeFailed(f"decision() state may hold only {_JEV_STATE_TYPES}")
     if _json_size(args["state"]) > _JEV_MAX_STATE_BYTES:
-        raise JudgeFailed(f"decision() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB")
+        raise JudgeFailed(
+            f"decision() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB"
+        )
     return {
         "state": args["state"],
         "instructions": args["instructions"],
