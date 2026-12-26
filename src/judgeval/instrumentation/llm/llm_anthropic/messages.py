@@ -12,7 +12,7 @@ from typing import (
     Tuple,
 )
 
-from opentelemetry.trace import Status, StatusCode
+from opentelemetry.trace import Span, Status, StatusCode
 from judgeval.judgment_attribute_keys import AttributeKeys
 from judgeval.utils.serialize import safe_serialize
 from judgeval.utils.wrappers import (
@@ -43,22 +43,36 @@ def _extract_anthropic_content(chunk: RawMessageStreamEvent) -> str:
     return ""
 
 
+_TOKEN_ATTRS = (
+    ("input_tokens", AttributeKeys.JUDGMENT_USAGE_NON_CACHED_INPUT_TOKENS),
+    ("output_tokens", AttributeKeys.JUDGMENT_USAGE_OUTPUT_TOKENS),
+    ("cache_read_input_tokens", AttributeKeys.JUDGMENT_USAGE_CACHE_READ_INPUT_TOKENS),
+    (
+        "cache_creation_input_tokens",
+        AttributeKeys.JUDGMENT_USAGE_CACHE_CREATION_INPUT_TOKENS,
+    ),
+)
+
+
 def _extract_anthropic_tokens(
     usage: Usage | MessageDeltaUsage,
 ) -> Tuple[int, int, int, int]:
-    input_tokens = usage.input_tokens if usage.input_tokens is not None else 0
-    output_tokens = usage.output_tokens if usage.output_tokens is not None else 0
-    cache_read = (
-        usage.cache_read_input_tokens
-        if usage.cache_read_input_tokens is not None
-        else 0
+    values = tuple(getattr(usage, field, None) or 0 for field, _ in _TOKEN_ATTRS)
+    return (values[0], values[1], values[2], values[3])
+
+
+def _record_usage_attributes(
+    span: Span, usage_data: Usage | MessageDeltaUsage, *, is_delta: bool = False
+) -> None:
+    for field, attr in _TOKEN_ATTRS:
+        value = getattr(usage_data, field, None)
+        if not is_delta:
+            span.set_attribute(attr, value if value is not None else 0)
+        elif value is not None:
+            span.set_attribute(attr, value)
+    span.set_attribute(
+        AttributeKeys.JUDGMENT_USAGE_METADATA, safe_serialize(usage_data)
     )
-    cache_creation = (
-        usage.cache_creation_input_tokens
-        if usage.cache_creation_input_tokens is not None
-        else 0
-    )
-    return (input_tokens, output_tokens, cache_read, cache_creation)
 
 
 def _extract_anthropic_chunk_usage(
@@ -181,24 +195,8 @@ def _wrap_streaming_sync(
 
             usage_data = _extract_anthropic_chunk_usage(chunk)
             if usage_data:
-                prompt_tokens, completion_tokens, cache_read, cache_creation = (
-                    _extract_anthropic_tokens(usage_data)
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_NON_CACHED_INPUT_TOKENS, prompt_tokens
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_OUTPUT_TOKENS, completion_tokens
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_CACHE_READ_INPUT_TOKENS, cache_read
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_CACHE_CREATION_INPUT_TOKENS,
-                    cache_creation,
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_METADATA, safe_serialize(usage_data)
+                _record_usage_attributes(
+                    span, usage_data, is_delta=chunk.type == "message_delta"
                 )
 
         def post_hook_inner(inner_ctx: Dict[str, Any]) -> None:
@@ -352,24 +350,8 @@ def _wrap_streaming_async(
 
             usage_data = _extract_anthropic_chunk_usage(chunk)
             if usage_data:
-                prompt_tokens, completion_tokens, cache_read, cache_creation = (
-                    _extract_anthropic_tokens(usage_data)
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_NON_CACHED_INPUT_TOKENS, prompt_tokens
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_OUTPUT_TOKENS, completion_tokens
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_CACHE_READ_INPUT_TOKENS, cache_read
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_CACHE_CREATION_INPUT_TOKENS,
-                    cache_creation,
-                )
-                span.set_attribute(
-                    AttributeKeys.JUDGMENT_USAGE_METADATA, safe_serialize(usage_data)
+                _record_usage_attributes(
+                    span, usage_data, is_delta=chunk.type == "message_delta"
                 )
 
         def post_hook_inner(inner_ctx: Dict[str, Any]) -> None:
