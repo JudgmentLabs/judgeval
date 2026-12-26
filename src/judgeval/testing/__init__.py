@@ -112,11 +112,13 @@ class CheckResult(TypedDict):
     judge_id: str
     judge_major_version: int
     judge_minor_version: int
-    op: str
+    #: ``None`` when the check has no pass condition, so its judge only scores.
+    op: Optional[str]
     expected: Any
     rationale: Optional[str]
     judge_output: Any
-    passed: bool
+    #: ``None`` when the check has no pass condition.
+    passed: Optional[bool]
     reason: Optional[str]
     error_message: Optional[str]
     #: The judge's name, or ``None`` if the judge was deleted.
@@ -889,7 +891,7 @@ class TestRunsFactory(ProjectScopedFactory):
         ``timeout_seconds`` after the last one was played, which usually means
         a case produced no trace.
 
-        A case with no checks has ``passed`` ``None``: it neither passed nor
+        A case with no pass condition has ``passed`` ``None``: it neither passed nor
         failed.
 
         ``on_progress(stage, done, total)`` is called as the run moves along:

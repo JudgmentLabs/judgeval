@@ -411,6 +411,16 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     retry = {"run_id": "r2", "results": [_result("c2", True)]}
 
     first["results"][1]["checks"][0]["reason"] = "The agent never called issue_refund."
+    score_only = {"op": None, "expected": None, "reason": None}
+    first["results"][1]["checks"] += [
+        {**_check(True), **score_only, "judge_name": "Tone", "passed": None},
+        {
+            **_check(False),
+            **score_only,
+            "judge_name": "Grade",
+            "error_message": "Timed out",
+        },
+    ]
     url = "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs"
 
     markdown, text, failures = _runner.run_suite(
@@ -422,13 +432,15 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
         f"### Refund capability: 1/3 passed ([run]({url}/r1))\n"
         "- **Legacy order, unused backpack**\n"
         "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
-        "    - The agent never called issue_refund."
+        "    - The agent never called issue_refund.\n"
+        "  - Grade: expected a result, got `Timed out`"
     )
     assert text == (
-        "Refund capability: 1 passed, 1 failed, 1 with no checks, 3 total\n"
+        "Refund capability: 1 passed, 1 failed, 1 with no pass condition, 3 total\n"
         "  FAILED Legacy order, unused backpack\n"
         "    Refund issued: expected eq Issued, got Not attempted\n"
         "      The agent never called issue_refund.\n"
+        "    Grade: expected a result, got Timed out\n"
         f"  Run: {url}/r1"
     )
 
@@ -440,7 +452,7 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     assert failures == 0
     assert "2/3 passed" in markdown and "retry of failed cases" in markdown
     assert text == (
-        "Refund capability: 2 passed, 0 failed, 1 with no checks, 3 total\n"
+        "Refund capability: 2 passed, 0 failed, 1 with no pass condition, 3 total\n"
         f"  Run: {url}/r1\n"
         f"  Retry of failed cases: {url}/r2"
     )
