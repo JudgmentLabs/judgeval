@@ -1070,10 +1070,12 @@ def _comparison_parts(
                 f"{points:+d} pts",
             )
         )
-    metric_names = {metric["name"] for metric in comparison["metrics"]}
+    by_name = {metric["name"]: metric for metric in comparison["metrics"]}
     for metric in comparison["metrics"]:
-        # The API also lists built-in metrics under their earlier, unprefixed names.
-        if f"judgment.{metric['name']}" in metric_names:
+        # The API also lists built-in metrics under their earlier, unprefixed
+        # names. A judge's own metric of that name has other values, so it stays.
+        prefixed = by_name.get(f"judgment.{metric['name']}")
+        if prefixed is not None and {**metric, "name": prefixed["name"]} == prefixed:
             continue
         pct = metric["delta_pct"]
         delta = _metric_value(metric["delta"])

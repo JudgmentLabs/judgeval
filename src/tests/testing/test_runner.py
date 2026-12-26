@@ -494,6 +494,24 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
                 "delta_pct": 0.125,
             },
             {
+                "name": "judgment.tool_calls",
+                "rollup": "mean",
+                "cases_compared": 2,
+                "value": 5,
+                "baseline_value": 4,
+                "delta": 1,
+                "delta_pct": 0.25,
+            },
+            {
+                "name": "tool_calls",
+                "rollup": "mean",
+                "cases_compared": 2,
+                "value": 6,
+                "baseline_value": 4,
+                "delta": 2,
+                "delta_pct": 0.5,
+            },
+            {
                 "name": "P(success | retry)",
                 "rollup": "mean",
                 "cases_compared": 2,
@@ -529,6 +547,8 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "|---|---|---|---|\n"
         "| Pass rate | 63% | 50% | +13 pts |\n"
         "| judgment.cost_usd (sum) | 0.0123 | 0.01 | +13% |\n"
+        "| judgment.tool_calls (mean) | 5 | 4 | +25% |\n"
+        "| tool_calls (mean) | 6 | 4 | +50% |\n"
         "| P(success \\| retry) (mean) | 2.5 | 0 | +2.5 |\n"
         "\n"
         "Newly failing: Legacy order, unused backpack"
@@ -541,6 +561,8 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         f"  Compared with the baseline run over 2 cases: {url}/r0\n"
         "    Pass rate: 63% (baseline 50%, +13 pts)\n"
         "    judgment.cost_usd (sum): 0.0123 (baseline 0.01, +13%)\n"
+        "    judgment.tool_calls (mean): 5 (baseline 4, +25%)\n"
+        "    tool_calls (mean): 6 (baseline 4, +50%)\n"
         "    P(success | retry) (mean): 2.5 (baseline 0, +2.5)\n"
         "    Newly failing: Legacy order, unused backpack"
     )
