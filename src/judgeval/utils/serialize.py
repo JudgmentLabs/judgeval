@@ -81,8 +81,8 @@ def json_encoder(
         )
 
     # Dataclasses
-    if dataclasses.is_dataclass(obj):
-        obj_dict = dataclasses.asdict(obj)  # type: ignore[arg-type]
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        obj_dict = dataclasses.asdict(obj)
         return json_encoder(
             obj_dict,
         )

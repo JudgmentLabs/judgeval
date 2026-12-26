@@ -90,6 +90,19 @@ def test_dataclass():
     assert json_encoder(Point(3, 4)) == {"x": 3, "y": 4}
 
 
+def test_dataclass_class_does_not_raise():
+    assert json_encoder(Point) == repr(Point)
+
+
+def test_dataclass_class_keeps_payload_structure():
+    out = safe_serialize({"kind": Point, "keep": 1})
+    assert out.startswith('{"kind":')
+    assert out.endswith(',"keep":1}')
+    assert safe_serialize({"p": Point(1, 2), "keep": 1}) == (
+        '{"p":{"x":1,"y":2},"keep":1}'
+    )
+
+
 # ---------------------------------------------------------------------------
 # json_encoder — Enum
 # ---------------------------------------------------------------------------
