@@ -136,9 +136,10 @@ class CaseResult(TypedDict):
     scored_at: Optional[str]
     passed: Optional[bool]
     checks: List[CheckResult]
-    #: Numbers measured for the case, by name: ``duration_ms``, ``cost_usd``,
-    #: ``total_tokens``, ``llm_calls`` and ``tool_calls`` where the platform
-    #: could measure them, and what its Code judges recorded.
+    #: Numbers measured for the case, by name: ``judgment.duration_ms``,
+    #: ``judgment.cost_usd``, ``judgment.total_tokens``, ``judgment.llm_calls``
+    #: and ``judgment.tool_calls`` where the platform could measure them, and
+    #: what its Code judges recorded.
     metrics: Dict[str, float]
 
 
@@ -1069,7 +1070,11 @@ def _comparison_parts(
                 f"{points:+d} pts",
             )
         )
+    metric_names = {metric["name"] for metric in comparison["metrics"]}
     for metric in comparison["metrics"]:
+        # The API also lists built-in metrics under their earlier, unprefixed names.
+        if f"judgment.{metric['name']}" in metric_names:
+            continue
         pct = metric["delta_pct"]
         delta = _metric_value(metric["delta"])
         change = (
