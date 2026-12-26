@@ -27,23 +27,76 @@ _LIMITS = {
     "max_total_sleep_secs": 0,
 }
 _REQUEST_TIMEOUT_SECONDS = 30
-# The upload check: type-check against the globals a judge gets, and fail
-# if `judge(example)` is missing or has the wrong shape. `criteria` is a
-# Mapping: dict types are invariant, so a dict[str, str] constant would not
-# pass as dict[Any, str | None].
-_TYPE_CHECK_STUBS = (
-    "from typing import Any, Mapping\n"
-    "example: dict[str, Any]\n"
-    "def jev(state: dict[str, Any], instructions: str, "
-    "criteria: Mapping[Any, str | None] | None = None) -> Any: ...\n"
+# The upload check: type-check against the globals a judge gets, and fail if
+# `judge(example)` is missing or has the wrong shape. `criteria` is a Mapping:
+# dict types are invariant, so a dict[str, str] constant would not pass as
+# dict[Any, str | None]. A stub is left out when the judge binds that name
+# itself, since `decision`, `jev`, `llm` and `llm_many` are ordinary words a
+# judge may use for its own helper.
+_BUILTIN_STUBS = {
+    "decision": "def decision(state: dict[str, Any], instructions: str, criteria: Mapping[Any, str | None] | None = None) -> Any: ...",
+    "llm": 'def llm(prompt: str, model: str, effort: Literal["low", "medium", "high"] = "medium", schema: Mapping[str, Any] | None = None) -> Any: ...',
+    "llm_many": "def llm_many(calls: Sequence[Mapping[str, Any]]) -> list[Any]: ...",
+}
+
+
+def _top_level_names(source: str) -> set:
+    """Names the judge binds at the top level: a def, class or assignment."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    names: set = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(
+                child.id
+                for target in node.targets
+                for child in ast.walk(target)
+                if isinstance(child, ast.Name)
+            )
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            if isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+    return names
+
+
+def _type_check_stubs(source: str) -> str:
+    """The upload-check stubs, less any builtin name the judge defines itself."""
+    defined = _top_level_names(source)
+    stubs = [stub for name, stub in _BUILTIN_STUBS.items() if name not in defined]
+    imports = ["Any"]  # `example` always needs it
+    if stubs:
+        imports.append("Mapping")
+    if "llm" not in defined:
+        imports.append("Literal")
+    if "llm_many" not in defined:
+        imports.append("Sequence")
+    header = f"from typing import {', '.join(sorted(imports))}\nexample: dict[str, Any]"
+    return "\n".join([header, *stubs]) + "\n"
+
+
+# `decision()` only returns its arguments, wrapped in this key; Judgment's eval
+# worker sends them to the decision model. `llm()` and `llm_many()` are answered
+# by Judgment too, so `judgeval scorer test` can't run them locally and raises a
+# clear message. These run after the judge's source, so its line numbers are
+# unchanged, and a judge that binds any of these names overrides the builtin.
+_DECISION_MARKER = "__judgment_decision__"
+_RUNS_ON_JUDGMENT = (
+    "{name}() is answered by Judgment; `judgeval scorer test` can't run it. "
+    "Run this judge on a saved trace in the Judgment app."
 )
-# `jev()` only returns its arguments, wrapped in this key; Judgment's eval
-# worker sends them to JEV. It runs after the judge's source, so the judge's
-# line numbers are unchanged.
-_JEV_MARKER = "__judgment_jev__"
-_JEV_DEFINITION = f"""
-def jev(state, instructions, criteria=None):
-    return {{"{_JEV_MARKER}": {{"state": state, "instructions": instructions, "criteria": criteria}}}}
+_BUILTIN_DEFINITIONS = f"""
+def decision(state, instructions, criteria=None):
+    return {{"{_DECISION_MARKER}": {{"state": state, "instructions": instructions, "criteria": criteria}}}}
+def llm(prompt, model, effort="medium", schema=None):
+    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name='llm')}")
+def llm_many(calls):
+    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name='llm_many')}")
 """
 _JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
@@ -86,7 +139,7 @@ def source_problems(source: str) -> Optional[str]:
             script_name="judge.py",
             limits=_LIMITS,
             type_check=True,
-            type_check_stubs=_TYPE_CHECK_STUBS,
+            type_check_stubs=_type_check_stubs(source),
             type_check_format="concise",
         ) as session:
             try:
@@ -118,7 +171,7 @@ def run_judge(source: str, example: Dict[str, Any]) -> Any:
         try:
             with pool.checkout(script_name="judge.py", limits=_LIMITS) as session:
                 return session.feed_run(
-                    f"{source}\n{_JEV_DEFINITION}\njudge(example)",
+                    f"{source}\n{_BUILTIN_DEFINITIONS}\njudge(example)",
                     inputs={"example": example},
                     print_callback=_print_to_stderr,
                 )
@@ -203,26 +256,26 @@ def _is_json(value: Any) -> bool:
 def _check_jev_request(
     args: Dict[str, Any], output: OutputType, labels: List[str]
 ) -> Dict[str, Any]:
-    """Checks what a judge passed `jev()`, as the code-judge runner does.
+    """Checks what a judge passed `decision()`, as the code-judge runner does.
 
     JEV may always choose any of the judge's outputs: given criteria only
     describe some of them.
     """
     if output == "numeric":
-        raise JudgeFailed("jev() needs a binary or categorical judge")
+        raise JudgeFailed("decision() needs a binary or categorical judge")
     choices = ["true", "false"] if output == "binary" else labels
     criteria = args["criteria"] or {}
     if not isinstance(args["state"], dict):
         raise JudgeFailed(
-            "Judge called jev() with invalid arguments: state must be a dict"
+            "Judge called decision() with invalid arguments: state must be a dict"
         )
     if not isinstance(args["instructions"], str) or not args["instructions"]:
         raise JudgeFailed(
-            "Judge called jev() with invalid arguments: instructions must be a non-empty string"
+            "Judge called decision() with invalid arguments: instructions must be a non-empty string"
         )
     if not isinstance(criteria, dict):
         raise JudgeFailed(
-            "Judge called jev() with invalid arguments: criteria must be a dict"
+            "Judge called decision() with invalid arguments: criteria must be a dict"
         )
     # Python's True and False reach the runner as "true" and "false".
     criteria = {
@@ -235,12 +288,12 @@ def _check_jev_request(
     unknown = next((key for key in criteria if key not in choices), None)
     if unknown is not None:
         raise JudgeFailed(
-            f'jev() criteria name "{unknown}", which is not one of the judge\'s outputs'
+            f'decision() criteria name "{unknown}", which is not one of the judge\'s outputs'
         )
     if not _is_json(args["state"]):
-        raise JudgeFailed(f"jev() state may hold only {_JEV_STATE_TYPES}")
+        raise JudgeFailed(f"decision() state may hold only {_JEV_STATE_TYPES}")
     if _json_size(args["state"]) > _JEV_MAX_STATE_BYTES:
-        raise JudgeFailed(f"jev() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB")
+        raise JudgeFailed(f"decision() state is over {_JEV_MAX_STATE_BYTES // 1024} KiB")
     return {
         "state": args["state"],
         "instructions": args["instructions"],
@@ -254,12 +307,15 @@ def check_result(
     """Checks a judge's return value as the code-judge runner does.
 
     A judge returns its value, or a dict with `value` and optional `reason`,
-    `citations` and `metrics`. A judge that returns `jev(...)` gets back
-    `{"jev_request": ...}`: what Judgment would ask JEV, which runs only there.
+    `citations` and `metrics`. A judge that returns `decision(...)` gets back
+    `{"decision_request": ...}`: what Judgment would ask the decision model,
+    which runs only there.
     """
-    if isinstance(returned, dict) and _JEV_MARKER in returned:
+    if isinstance(returned, dict) and _DECISION_MARKER in returned:
         return {
-            "jev_request": _check_jev_request(returned[_JEV_MARKER], output, labels)
+            "decision_request": _check_jev_request(
+                returned[_DECISION_MARKER], output, labels
+            )
         }
     fields = returned if isinstance(returned, dict) else {"value": returned}
     if "value" not in fields:
