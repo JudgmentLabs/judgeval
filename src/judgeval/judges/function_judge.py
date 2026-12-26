@@ -80,24 +80,48 @@ def _type_check_stubs(source: str) -> str:
     return "\n".join([header, *stubs]) + "\n"
 
 
-# `decision()` only returns its arguments, wrapped in this key; Judgment's eval
-# worker sends them to the decision model. `llm()` and `llm_many()` are answered
-# by Judgment too, so `judgeval scorer test` can't run them locally and raises a
-# clear message. These run after the judge's source, so its line numbers are
-# unchanged, and a judge that binds any of these names overrides the builtin.
+# `decision()` records each call and returns its arguments wrapped in this key;
+# Judgment's eval worker sends them to the decision model. `llm()` and
+# `llm_many()` are answered by Judgment too, so `judgeval scorer test` can't run
+# them locally and raises a clear message.
 _DECISION_MARKER = "__judgment_decision__"
 _RUNS_ON_JUDGMENT = (
     "{name}() is answered by Judgment; `judgeval scorer test` can't run it. "
     "Run this judge on a saved trace in the Judgment app."
 )
-_BUILTIN_DEFINITIONS = f"""
-def decision(state, instructions, criteria=None):
-    return {{"{_DECISION_MARKER}": {{"state": state, "instructions": instructions, "criteria": criteria}}}}
-def llm(prompt, model, effort="medium", schema=None):
-    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name='llm')}")
-def llm_many(calls):
-    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name='llm_many')}")
-"""
+_DECISION_USED_INLINE = (
+    "This judge uses a decision() result in its own logic, so `judgeval scorer "
+    "test` can't produce a verdict for it. Run the judge on a saved trace in "
+    "the Judgment app."
+)
+_BUILTIN_DEFINITIONS = {
+    "decision": (
+        "def decision(state, instructions, criteria=None):\n"
+        '    _request = {"state": state, "instructions": instructions, "criteria": criteria}\n'
+        "    _DECISIONS.append(_request)\n"
+        f'    return {{"{_DECISION_MARKER}": _request}}\n'
+    ),
+    "llm": (
+        'def llm(prompt, model, effort="medium", schema=None):\n'
+        f'    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name="llm")}")\n'
+    ),
+    "llm_many": (
+        "def llm_many(calls):\n"
+        f'    raise RuntimeError("{_RUNS_ON_JUDGMENT.format(name="llm_many")}")\n'
+    ),
+}
+
+
+def _builtin_definitions(source: str) -> str:
+    """The builtins to inject, less any the judge binds itself.
+
+    These run after the judge's source, so its line numbers are unchanged. A
+    judge that defines `decision`, `llm` or `llm_many` keeps its own: the
+    builtin is left out, as the upload-check stub is.
+    """
+    defined = _top_level_names(source)
+    bodies = [body for name, body in _BUILTIN_DEFINITIONS.items() if name not in defined]
+    return "_DECISIONS = []\n" + "".join(bodies)
 _JEV_MAX_STATE_BYTES = 100 * 1024
 _JUDGE_CALL_CHECK = "\ndef _check_judge_call():\n    judge(example)\n"
 _RESULT_KEYS = {"value", "reason", "citations", "metrics"}
@@ -165,13 +189,21 @@ def source_problems(source: str) -> Optional[str]:
 
 
 def run_judge(source: str, example: Dict[str, Any]) -> Any:
-    """Runs `judge(example)` in Monty and returns what it returned."""
+    """Runs `judge(example)` in Monty and returns what it returned.
+
+    `decision()` records each call. A judge whose whole body is a single
+    `return decision(...)` returns that marker, so `check_result` can show what
+    Judgment would ask. A judge that uses a decision result in its own logic
+    cannot be graded locally (the result comes from Judgment), so this raises
+    rather than return a verdict the decision never informed.
+    """
     monty = _monty()
+    definitions = _builtin_definitions(source)
     with monty.Monty(max_processes=1, request_timeout=_REQUEST_TIMEOUT_SECONDS) as pool:
         try:
             with pool.checkout(script_name="judge.py", limits=_LIMITS) as session:
-                return session.feed_run(
-                    f"{source}\n{_BUILTIN_DEFINITIONS}\njudge(example)",
+                returned, decisions = session.feed_run(
+                    f"{source}\n{definitions}\n[judge(example), _DECISIONS]",
                     inputs={"example": example},
                     print_callback=_print_to_stderr,
                 )
@@ -185,6 +217,14 @@ def run_judge(source: str, example: Dict[str, Any]) -> Any:
             if error.timed_out:
                 raise JudgeFailed("Judge exceeded its time limit") from error
             raise
+    returns_decision = (
+        len(decisions) == 1
+        and isinstance(returned, dict)
+        and _DECISION_MARKER in returned
+    )
+    if decisions and not returns_decision:
+        raise JudgeFailed(_DECISION_USED_INLINE)
+    return returned
 
 
 def _output_value_problem(

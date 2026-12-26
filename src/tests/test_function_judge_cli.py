@@ -112,6 +112,44 @@ def test_a_judge_that_returns_decision_prints_what_judgment_would_ask(
     ), result.output
 
 
+def test_a_judge_that_uses_a_decision_result_cannot_run_locally(
+    tmp_path: Path,
+) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def judge(example):\n"
+        "    verdict = decision({'reply': example['reply']}, 'Refunded?')\n"
+        "    return verdict == 'Yes'\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"reply": "Refunded $20"}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert result.exit_code == 1
+    assert "uses a decision() result" in result.output
+
+
+def test_a_judge_with_its_own_decision_helper_runs_it(tmp_path: Path) -> None:
+    judge = tmp_path / "judge.py"
+    judge.write_text(
+        "def decision(spans):\n"
+        "    return any(s.get('name') == 'refund' for s in spans)\n"
+        "def judge(example):\n"
+        "    return decision(example['spans'])\n"
+    )
+    example = tmp_path / "example.json"
+    example.write_text(json.dumps({"spans": [{"name": "refund"}]}))
+
+    result = CliRunner().invoke(
+        app, ["scorer", "test", str(judge), "--example", str(example), "-o", "binary"]
+    )
+
+    assert (result.exit_code, json.loads(result.output)) == (0, {"value": True})
+
+
 def test_a_judge_that_calls_llm_cannot_run_locally(tmp_path: Path) -> None:
     judge = tmp_path / "judge.py"
     judge.write_text(
