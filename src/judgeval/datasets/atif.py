@@ -225,7 +225,12 @@ def atif_snapshot(trajectory: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         raise ValueError("An ATIF trajectory must have a list of steps")
     if not steps:
         return None
-    if trajectory.get("subagent_trajectories"):
+    # File references need no embedded trajectory and may be the entire result.
+    if trajectory.get("subagent_trajectories") or any(
+        result.get("subagent_trajectory_ref")
+        for step in steps
+        for result in (step.get("observation") or {}).get("results", [])
+    ):
         raise ValueError("Subagent trajectories are not supported yet")
 
     agent = trajectory.get("agent") or {}

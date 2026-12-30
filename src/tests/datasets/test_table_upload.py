@@ -496,3 +496,57 @@ def test_atif_trajectories_become_conversation_snapshots(tmp_path):
             },
         ],
     }
+
+
+def test_atif_subagent_references_fail_only_the_affected_cells(tmp_path):
+    ref = [{"trajectory_path": "worker.json"}]
+
+    def row(result):
+        return {
+            "trajectory": {
+                "schema_version": "ATIF-v1.7",
+                "agent": {"name": "parent", "version": "1"},
+                "steps": [
+                    {
+                        "step_id": 1,
+                        "source": "agent",
+                        "message": "",
+                        "tool_calls": [
+                            {
+                                "tool_call_id": "c1",
+                                "function_name": "delegate",
+                                "arguments": {},
+                            }
+                        ],
+                        "observation": {
+                            "results": [{"source_call_id": "c1", **result}]
+                        },
+                    },
+                    {"step_id": 2, "source": "agent", "message": "Done"},
+                ],
+            }
+        }
+
+    rows = [
+        row({"subagent_trajectory_ref": ref}),
+        row({"subagent_trajectory_ref": ref, "content": "Summary"}),
+        row({"subagent_trajectory_ref": [], "content": "Result"}),
+    ]
+    path = tmp_path / "traces.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows))
+    api = FakeJudgment()
+    result = DatasetFactory(api, "p1", "proj").upload_table(
+        str(path), "traces", conversation_columns=["trajectory"]
+    )
+
+    assert result is not None
+    assert [(f.row, f.error) for f in result.failures] == [
+        (1, "Subagent trajectories are not supported yet"),
+        (2, "Subagent trajectories are not supported yet"),
+    ]
+    [conversation_id] = api.snapshots
+    assert [r["trajectory"] for r in _rows(api, "traces")] == [
+        None,
+        None,
+        conversation_id,
+    ]
