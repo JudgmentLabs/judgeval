@@ -411,6 +411,16 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     retry = {"run_id": "r2", "results": [_result("c2", True)]}
 
     first["results"][1]["checks"][0]["reason"] = "The agent never called issue_refund."
+    score_only = {"op": None, "expected": None, "reason": None}
+    first["results"][1]["checks"] += [
+        {**_check(True), **score_only, "judge_name": "Tone", "passed": None},
+        {
+            **_check(False),
+            **score_only,
+            "judge_name": "Grade",
+            "error_message": "Timed out",
+        },
+    ]
     url = "https://app.judgmentlabs.ai/org/o1/project/p1/offline-tests/t1/runs"
 
     markdown, text, failures = _runner.run_suite(
@@ -422,13 +432,15 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
         f"### Refund capability: 1/3 passed ([run]({url}/r1))\n"
         "- **Legacy order, unused backpack**\n"
         "  - Refund issued: expected eq `Issued`, got `Not attempted`\n"
-        "    - The agent never called issue_refund."
+        "    - The agent never called issue_refund.\n"
+        "  - Grade: expected a result, got `Timed out`"
     )
     assert text == (
-        "Refund capability: 1 passed, 1 failed, 1 with no checks, 3 total\n"
+        "Refund capability: 1 passed, 1 failed, 1 with no pass condition, 3 total\n"
         "  FAILED Legacy order, unused backpack\n"
         "    Refund issued: expected eq Issued, got Not attempted\n"
         "      The agent never called issue_refund.\n"
+        "    Grade: expected a result, got Timed out\n"
         f"  Run: {url}/r1"
     )
 
@@ -440,7 +452,7 @@ def test_run_suite_reports_failed_checks_and_retries_them_only_when_asked():
     assert failures == 0
     assert "2/3 passed" in markdown and "retry of failed cases" in markdown
     assert text == (
-        "Refund capability: 2 passed, 0 failed, 1 with no checks, 3 total\n"
+        "Refund capability: 2 passed, 0 failed, 1 with no pass condition, 3 total\n"
         f"  Run: {url}/r1\n"
         f"  Retry of failed cases: {url}/r2"
     )
@@ -464,6 +476,15 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "pass_rate": {"value": 0.625, "baseline_value": 0.5},
         "metrics": [
             {
+                "name": "judgment.cost_usd",
+                "rollup": "sum",
+                "cases_compared": 2,
+                "value": 0.0123,
+                "baseline_value": 0.01,
+                "delta": 0.0023,
+                "delta_pct": 0.125,
+            },
+            {
                 "name": "cost_usd",
                 "rollup": "sum",
                 "cases_compared": 2,
@@ -471,6 +492,24 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
                 "baseline_value": 0.01,
                 "delta": 0.0023,
                 "delta_pct": 0.125,
+            },
+            {
+                "name": "judgment.tool_calls",
+                "rollup": "mean",
+                "cases_compared": 2,
+                "value": 5,
+                "baseline_value": 4,
+                "delta": 1,
+                "delta_pct": 0.25,
+            },
+            {
+                "name": "tool_calls",
+                "rollup": "mean",
+                "cases_compared": 2,
+                "value": 6,
+                "baseline_value": 4,
+                "delta": 2,
+                "delta_pct": 0.5,
             },
             {
                 "name": "P(success | retry)",
@@ -507,7 +546,9 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         "| Metric | This run | Baseline | Change |\n"
         "|---|---|---|---|\n"
         "| Pass rate | 63% | 50% | +13 pts |\n"
-        "| cost_usd (sum) | 0.0123 | 0.01 | +13% |\n"
+        "| judgment.cost_usd (sum) | 0.0123 | 0.01 | +13% |\n"
+        "| judgment.tool_calls (mean) | 5 | 4 | +25% |\n"
+        "| tool_calls (mean) | 6 | 4 | +50% |\n"
         "| P(success \\| retry) (mean) | 2.5 | 0 | +2.5 |\n"
         "\n"
         "Newly failing: Legacy order, unused backpack"
@@ -519,7 +560,9 @@ def test_run_suite_with_a_baseline_reports_each_metric_against_it_or_says_there_
         f"  Run: {url}/r1\n"
         f"  Compared with the baseline run over 2 cases: {url}/r0\n"
         "    Pass rate: 63% (baseline 50%, +13 pts)\n"
-        "    cost_usd (sum): 0.0123 (baseline 0.01, +13%)\n"
+        "    judgment.cost_usd (sum): 0.0123 (baseline 0.01, +13%)\n"
+        "    judgment.tool_calls (mean): 5 (baseline 4, +25%)\n"
+        "    tool_calls (mean): 6 (baseline 4, +50%)\n"
         "    P(success | retry) (mean): 2.5 (baseline 0, +2.5)\n"
         "    Newly failing: Legacy order, unused backpack"
     )

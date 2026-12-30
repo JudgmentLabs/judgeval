@@ -112,11 +112,13 @@ class CheckResult(TypedDict):
     judge_id: str
     judge_major_version: int
     judge_minor_version: int
-    op: str
+    #: ``None`` when the check has no pass condition, so its judge only scores.
+    op: Optional[str]
     expected: Any
     rationale: Optional[str]
     judge_output: Any
-    passed: bool
+    #: ``None`` when the check has no pass condition.
+    passed: Optional[bool]
     reason: Optional[str]
     error_message: Optional[str]
     #: The judge's name, or ``None`` if the judge was deleted.
@@ -134,9 +136,10 @@ class CaseResult(TypedDict):
     scored_at: Optional[str]
     passed: Optional[bool]
     checks: List[CheckResult]
-    #: Numbers measured for the case, by name: ``duration_ms``, ``cost_usd``,
-    #: ``total_tokens``, ``llm_calls`` and ``tool_calls`` where the platform
-    #: could measure them, and what its Code judges recorded.
+    #: Numbers measured for the case, by name: ``judgment.duration_ms``,
+    #: ``judgment.cost_usd``, ``judgment.total_tokens``, ``judgment.llm_calls``
+    #: and ``judgment.tool_calls`` where the platform could measure them, and
+    #: what its Code judges recorded.
     metrics: Dict[str, float]
 
 
@@ -889,7 +892,7 @@ class TestRunsFactory(ProjectScopedFactory):
         ``timeout_seconds`` after the last one was played, which usually means
         a case produced no trace.
 
-        A case with no checks has ``passed`` ``None``: it neither passed nor
+        A case with no pass condition has ``passed`` ``None``: it neither passed nor
         failed.
 
         ``on_progress(stage, done, total)`` is called as the run moves along:
@@ -1067,7 +1070,13 @@ def _comparison_parts(
                 f"{points:+d} pts",
             )
         )
+    by_name = {metric["name"]: metric for metric in comparison["metrics"]}
     for metric in comparison["metrics"]:
+        # The API also lists built-in metrics under their earlier, unprefixed
+        # names. A judge's own metric of that name has other values, so it stays.
+        prefixed = by_name.get(f"judgment.{metric['name']}")
+        if prefixed is not None and {**metric, "name": prefixed["name"]} == prefixed:
+            continue
         pct = metric["delta_pct"]
         delta = _metric_value(metric["delta"])
         change = (
