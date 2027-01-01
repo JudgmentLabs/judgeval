@@ -226,6 +226,7 @@ def _wrap_streaming_sync(
             finally_hook=finally_hook_inner,
         )
 
+        ctx["stream_handed_off"] = True
         return wrapped_generator()
 
     def error_hook(ctx: Dict[str, Any], error: Exception) -> None:
@@ -234,11 +235,19 @@ def _wrap_streaming_sync(
             span.record_exception(error)
             span.set_status(Status(StatusCode.ERROR))
 
+    def finally_hook(ctx: Dict[str, Any]) -> None:
+        # Once the stream is handed off, its own finally hook ends the span.
+        # If the call raised before a stream existed, nothing else will.
+        span = ctx.get("span")
+        if span and not ctx.get("stream_handed_off"):
+            span.end()
+
     return mutable_wrap_sync(
         original_func,
         pre_hook=pre_hook,
         mutate_hook=mutate_hook,
         error_hook=error_hook,
+        finally_hook=finally_hook,
     )
 
 
@@ -397,6 +406,7 @@ def _wrap_streaming_async(
             finally_hook=finally_hook_inner,
         )
 
+        ctx["stream_handed_off"] = True
         return wrapped_generator()
 
     def error_hook(ctx: Dict[str, Any], error: Exception) -> None:
@@ -405,9 +415,17 @@ def _wrap_streaming_async(
             span.record_exception(error)
             span.set_status(Status(StatusCode.ERROR))
 
+    def finally_hook(ctx: Dict[str, Any]) -> None:
+        # Once the stream is handed off, its own finally hook ends the span.
+        # If the call raised before a stream existed, nothing else will.
+        span = ctx.get("span")
+        if span and not ctx.get("stream_handed_off"):
+            span.end()
+
     return mutable_wrap_async(
         original_func,
         pre_hook=pre_hook,
         mutate_hook=mutate_hook,
         error_hook=error_hook,
+        finally_hook=finally_hook,
     )
